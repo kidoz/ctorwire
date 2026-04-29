@@ -1,0 +1,52 @@
+#ifndef CTORWIRE_DETAIL_DIAGNOSTICS_HPP
+#define CTORWIRE_DETAIL_DIAGNOSTICS_HPP
+
+#include <string_view>
+
+namespace ctorwire::detail {
+
+template <typename...> inline constexpr bool always_false_v = false;
+
+// pretty_type_name<T>() returns a human-readable spelling of T's name,
+// extracted from the compiler's pretty-printed function signature so the
+// result is identical across translation units and does not depend on the
+// platform's name-mangling convention. Falls back to typeid(T).name() on
+// unknown compilers.
+template <typename T> constexpr std::string_view pretty_type_name() noexcept {
+#if defined(__clang__) || defined(__GNUC__)
+  constexpr std::string_view fn{__PRETTY_FUNCTION__};
+  constexpr auto begin = fn.find("T = ");
+  if constexpr (begin == std::string_view::npos) {
+    return fn;
+  } else {
+    constexpr auto start = begin + 4;
+    constexpr auto end = fn.rfind(']');
+    if constexpr (end == std::string_view::npos || end <= start) {
+      return fn.substr(start);
+    } else {
+      return fn.substr(start, end - start);
+    }
+  }
+#elif defined(_MSC_VER)
+  constexpr std::string_view fn{__FUNCSIG__};
+  constexpr auto marker = std::string_view{"pretty_type_name<"};
+  constexpr auto begin = fn.find(marker);
+  if constexpr (begin == std::string_view::npos) {
+    return fn;
+  } else {
+    constexpr auto start = begin + marker.size();
+    constexpr auto end = fn.rfind(">(");
+    if constexpr (end == std::string_view::npos || end <= start) {
+      return fn.substr(start);
+    } else {
+      return fn.substr(start, end - start);
+    }
+  }
+#else
+  return std::string_view{typeid(T).name()};
+#endif
+}
+
+} // namespace ctorwire::detail
+
+#endif // CTORWIRE_DETAIL_DIAGNOSTICS_HPP
