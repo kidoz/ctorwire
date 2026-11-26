@@ -1,0 +1,25 @@
+# Build output
+build/
+build-*/
+buildDir/
+compile_commands.json
+
+# Meson subproject checkouts and caches (keep *.wrap and .wraplock tracked)
+subprojects/*/
+
+# Tooling and editor state
+.cache/
+.idea/
+*.user
+.venv/
+__pycache__/
+*.py[cod]
+
+# OS metadata
+.DS_Store
+
+# Local scratch and release-output directories
+/out/
+/tmp/
+/release-history/
+
