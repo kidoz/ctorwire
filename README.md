@@ -29,6 +29,7 @@ This is intentional. It avoids fragile constructor probing, gives much clearer d
 #include <ctorwire/ctorwire.hpp>
 
 #include <memory>
+#include <print>
 #include <string_view>
 #include <utility>
 
@@ -38,7 +39,7 @@ struct ILogger {
 };
 
 struct ConsoleLogger final : ILogger {
-  void log(std::string_view message) override;
+  void log(std::string_view message) override { std::println("{}", message); }
 };
 
 struct App {
@@ -111,14 +112,14 @@ using resolution_logger =
 
 // injector<...>  /  child_injector<Parent, ...>
 //   create<T>()                                  -> T              (deps trait)
-//   resolve<T>()                                 -> T              (instance > factory > deps)
-//   resolve<std::shared_ptr<I>>()                -> shared_ptr<I>  (instance > ref > to-binding > factory > auto-construct)
+//   resolve<T>()                                 -> T              (instance or factory, otherwise deps)
+//   resolve<std::shared_ptr<I>>()                -> shared_ptr<I>  (one explicit binding or auto-construct)
 //   resolve<std::unique_ptr<I>>()                -> unique_ptr<I>  (as_unique binding > auto-construct)
 //   resolve<std::weak_ptr<I>>()                  -> weak_ptr<I>    (non-owning view of the singleton/scoped instance)
 //   resolve<std::vector<std::shared_ptr<I>>>()   -> vector<shared_ptr<I>>  (multi-binding)
 //   resolve<named<Label, T>>()                   -> T              (label-disambiguated)
-//   resolve_or<T>(fallback)                      -> T              (noexcept; returns fallback on throw)
-//   create_or<T>(fallback)                       -> T              (noexcept; returns fallback on throw)
+//   resolve_or<T>(fallback)                      -> T              (returns fallback on resolution failure)
+//   create_or<T>(fallback)                       -> T              (returns fallback on resolution failure)
 //   resolve_all<I>()                             -> vector<shared_ptr<I>>  (every label, every kind)
 //   resolve_filtered<I>(predicate)               -> vector<shared_ptr<I>>  (filter resolve_all)
 //   fold_resolve<I>(init, op)                    -> Acc                    (fold across resolve_all)
@@ -131,6 +132,8 @@ using resolution_logger =
 }
 ```
 
+Register at most one matching binding per request type and label in each injector. Conflicting bindings are compile-time errors. Use distinct labels or `bind_many` for multiple implementations.
+
 ## Lifetimes
 
 | Lifetime    | Behavior                                                                              |
@@ -141,7 +144,7 @@ using resolution_logger =
 
 Singleton storage lives inside the binding object (held by the `injector`), so there is no global mutable registry and no dangling-reference risk for resolved `shared_ptr`s — the `shared_ptr` keeps the instance alive even after the injector goes away.
 
-Scoped bindings store their cache in a `ctorwire::scope`. Activate one with `injector.enter_scope(s)` (RAII guard); resolving a scoped binding without an active scope throws and is reported as a `ctorwire::error` if you use `try_resolve`.
+Each scoped binding has its own cache slot in a `ctorwire::scope`, even when multiple injectors or multi-binding entries use the same implementation. A scope retains its cached instances until you clear or destroy it. Keep the scope and injector alive for the lifetime of the guard. Activate one with `injector.enter_scope(s)` (RAII guard); resolving a scoped binding without an active scope throws and is reported as a `ctorwire::error` if you use `try_resolve`. `exit_scope()` pops one scope. The guard that entered that scope does not put it back when the guard is destroyed.
 
 ```cpp
 auto injector = ctorwire::make_injector(
@@ -154,7 +157,9 @@ auto b = injector.resolve<std::shared_ptr<ISession>>();
 // a == b within this scope; a different scope yields a different instance.
 ```
 
-**Thread safety.** Singleton bindings use `std::call_once`, so concurrent `resolve` calls are guaranteed to construct the underlying instance exactly once. Other paths (transient, scoped, factory, instance, ref) and the scope cache are not internally synchronized — synchronize externally if you mutate scope state or share a child injector across threads.
+Creating a singleton or scoped binding allocates internal state and can throw `std::bad_alloc`. The service itself is still created lazily.
+
+**Thread safety.** Singleton bindings use `std::call_once`, so concurrent `resolve` calls are guaranteed to construct the underlying instance exactly once. Memoized factories use the same initialization mechanism. Other paths (transient, scoped, ordinary factory, instance, ref) and the scope cache are not internally synchronized — synchronize externally if you mutate scope state or share a child injector across threads.
 
 ## Factories
 
@@ -185,16 +190,16 @@ auto log = injector.resolve<std::shared_ptr<ILogger>>();    // returns the same 
 
 ## Non-owning reference bindings
 
-`bind<I>().to_ref(impl_instance)` binds an interface to an existing object owned outside of the injector. `resolve<std::shared_ptr<I>>()` returns an aliasing `std::shared_ptr<I>` (no ref count, no ownership):
+`bind<I>().to_ref(impl_instance)` binds an interface to an existing object owned outside of the injector. The binding keeps one `std::shared_ptr` control block with a no-op deleter and copies that handle on each resolve. The deleter does not delete the object. `resolve<std::weak_ptr<I>>()` stays valid while the injector (or any copied handle) keeps that control block alive.
 
 ```cpp
 ConsoleLogger logger;  // lives at least as long as the injector
 auto injector = ctorwire::make_injector(ctorwire::bind<ILogger>().to_ref(logger));
 auto handle = injector.resolve<std::shared_ptr<ILogger>>();
-// handle.get() == &logger; handle.use_count() == 0
+// handle.get() == &logger; the binding and handle share one control block
 ```
 
-⚠ The referenced object **must** outlive every resolved handle. CtorWire does not extend its lifetime.
+The referenced object must outlive the injector and every resolved `shared_ptr` or `weak_ptr`. CtorWire does not extend the object's lifetime.
 
 ## Multi-bindings (plugin-style collections)
 
@@ -234,7 +239,7 @@ if (auto cache = w.lock()) {
 }
 ```
 
-The weak ref is alive as long as the injector keeps the singleton alive (or for the duration of the active scope, in the scoped case). Resolving `weak_ptr<I>` against a transient binding yields an immediately-expired weak ref — that's a misuse and is documented as such.
+The weak ref is alive as long as the injector keeps the singleton alive (or for the duration of the active scope, in the scoped case). A `to_ref` binding keeps the same kind of control block, so its `weak_ptr` stays alive while the injector does. Resolving `weak_ptr<I>` against a transient binding yields an immediately-expired weak ref — that's a misuse and is documented as such.
 
 ## Predicate-driven aggregation
 
@@ -284,7 +289,7 @@ Named labels apply to `as_unique` exactly like `as_singleton` / `as_transient`, 
 
 ## Pluggable allocator
 
-For embedded targets or custom arenas, `injector::set_memory_resource(std::pmr::memory_resource*)` routes every `shared_ptr` allocation through `std::allocate_shared` with a `std::pmr::polymorphic_allocator<T>`. Child injectors inherit the parent resource when their own is unset.
+For embedded targets or custom arenas, `injector::set_memory_resource(std::pmr::memory_resource*)` routes injector-constructed shared services through `std::allocate_shared` with a `std::pmr::polymorphic_allocator<T>`. Child injectors inherit the parent resource when their own is unset. Caller-supplied handles, factory allocations, reference bindings and internal bookkeeping use their own allocators.
 
 ```cpp
 std::pmr::monotonic_buffer_resource arena{4096};
@@ -293,6 +298,8 @@ auto injector = ctorwire::make_injector(
 injector.set_memory_resource(&arena);
 auto svc = injector.resolve<std::shared_ptr<IService>>(); // allocated from `arena`
 ```
+
+The memory resource must outlive every `shared_ptr` and `weak_ptr` associated with its allocations, including handles in scope caches and singleton bindings. Even an expired weak reference can retain the control block. Release all handles and caches before destroying or resetting the resource. In the example above the `shared_ptr` and the injector are destroyed first because they are declared after the arena.
 
 `unique_ptr` paths still use the default allocator (no clean way to type-erase the deleter without changing user-visible types). If you need pmr-allocated unique pointers, build them manually with `std::pmr::polymorphic_allocator::new_object` and a custom deleter.
 
@@ -312,9 +319,13 @@ auto primary = injector.resolve<ctorwire::named<Primary, std::shared_ptr<IDb>>>(
 auto replica = injector.resolve<ctorwire::named<Replica, std::shared_ptr<IDb>>>();
 ```
 
+`try_resolve<named<Label, T>>()` returns `std::expected<T, error>`, and `resolve_or<named<Label, T>>(fallback)` accepts a fallback of type `T`. A named factory can depend on another label of the same type.
+
 Labels work the same way for `factory<…, Label>(…)`, `instance<…, Label>(…)`, and `bind_many<…, Label>()`. To request a labeled dependency through the dependencies trait, wrap it in `ctorwire::named<Label, T>` — the constructor still takes `T`:
 
 ```cpp
+struct App;
+
 template <>
 struct ctorwire::dependencies<App> {
   using type = ctorwire::types<ctorwire::named<Primary, std::shared_ptr<IDb>>,
@@ -343,7 +354,7 @@ auto plugins = injector.resolve_all<IPlugin>();  // every label, every kind
 
 ## Fallback resolves (`resolve_or` / `create_or`)
 
-`resolve_or<T>(fallback)` and `create_or<T>(fallback)` are `noexcept` shortcuts that catch any exception thrown during resolution and return the supplied fallback instead:
+`resolve_or<T>(fallback)` and `create_or<T>(fallback)` catch exceptions thrown during resolution and return the supplied fallback. These operations are `noexcept` when their result type is nothrow move-constructible. Otherwise, an exception transferring the fallback propagates to the caller.
 
 ```cpp
 auto config = injector.resolve_or<Config>(Config{.path = "defaults.toml"});
@@ -398,8 +409,11 @@ Sample output:
 ```
 to       ILogger -> ConsoleLogger (singleton, label=void)
 factory  Config  -> <n/a>         (transient, label=void)
-multi    IPlugin -> <multi>       (transient, label=void)
+multi    IPlugin -> AuthPlugin    (singleton, label=void)
+multi    IPlugin -> AuditPlugin   (scoped, label=void)
 ```
+
+Each nonempty `bind_many` contributes one descriptor per entry in registration order. An empty collection contributes a single `<empty>` descriptor with lifetime `n/a`. Memoized factories report lifetime `memoized`. A child describes its own registrations.
 
 All field values are `std::string_view` slices into compiler-generated strings, so no allocations are required.
 
@@ -432,7 +446,7 @@ flowchart LR
   n1s["Config"] -->|"factory / transient"| n1i["(n/a)"]
 ```
 
-Note: GitHub's Mermaid parser treats `<` and `>` inside node labels as HTML and refuses to render the block. When pasting `render_mermaid(...)` output that contains `<n/a>` / `<multi>` / template parameters, replace `<` `>` with `&lt;` `&gt;` (or with parentheses, as above) before committing.
+Note: GitHub's Mermaid parser treats `<` and `>` inside node labels as HTML and refuses to render the block. When pasting `render_mermaid(...)` output that contains `<n/a>` / `<empty>` / template parameters, replace `<` `>` with `&lt;` `&gt;` (or with parentheses, as above) before committing.
 
 ## Hierarchical (parent / child) injectors
 
@@ -447,11 +461,17 @@ auto request = ctorwire::make_child_injector(
     root,
     ctorwire::bind<ILogger>().to<RequestScopedLogger>().as_scoped());
 
+ctorwire::scope request_scope;
+auto guard = request.enter_scope(request_scope);
 auto logger = request.resolve<std::shared_ptr<ILogger>>();  // child override
 auto clock  = request.resolve<std::shared_ptr<IClock>>();   // falls through to root
 ```
 
-Child injectors compose: chain a child off another child to stack overrides. Cycle detection threads across the parent boundary.
+Child injectors compose. Explicit ancestor bindings resolve in the injector that owns them. If no injector binds a concrete type, the requesting child constructs it locally for value, `shared_ptr` and `unique_ptr` requests. Its dependencies see the child overrides. A local scoped binding uses the nearest active scope, starting at its own injector.
+
+`resolve<T>()` for a value uses an ancestor `instance<T>` or `factory<T>` when one exists, including through nested children. When no ancestor provides `T`, the child constructs `T` from `dependencies<T>`, so constructor arguments see the child's overrides. `create<T>()` always constructs in the child and does not consult ancestor factories.
+
+`injector` and `child_injector` are immovable. `make_injector` and `make_child_injector` still initialize a local directly. A child stores its parent's address, and a scope guard stores the injector's address.
 
 ## Fallible resolution
 
@@ -487,13 +507,23 @@ ctorwire: dependency cycle detected
 ctorwire: more than one multi-binding matches requested service type
 ```
 
-Each of these messages is locked in by a compile-fail test in `tests/compile_fail/`.
+Six negative tests cover five of these messages:
+
+- `tests/compile_fail/missing_binding.cpp` — no binding found for requested service type
+- `tests/compile_fail/duplicate_binding.cpp` — more than one binding matches requested service type
+- `tests/compile_fail/impl_not_derived.cpp` — implementation type must derive from service type
+- `tests/compile_fail/not_constructible_from_deps.cpp` — type is not constructible from declared dependencies
+- `tests/compile_fail/dependency_cycle.cpp` and `tests/compile_fail/named_dependency_cycle.cpp` — dependency cycle detected
+
+The other `ctorwire:` lines above are `static_assert` text in the headers and do not each have a compile-fail test. Calling `resolve` or `create` again for a type that is already being resolved on the same thread throws `std::runtime_error` with `ctorwire: dependency cycle detected`. The same diagnostic applies to indirect reentry during singleton or memoized initialization on that thread. After an initialization exception, a later call may retry.
 
 Resolving `std::shared_ptr<Concrete>` with no matching binding or factory constructs `Concrete` through its declared `dependencies<Concrete>` list. Resolving `std::shared_ptr<I>` for an abstract interface with no matching binding fails at compile time with `ctorwire: no binding found for requested service type`.
 
 Runtime errors (throwing constructors, missing scope, allocation failure) are surfaced through `try_resolve<T>` / `try_create<T>` as `std::expected<T, ctorwire::error>`.
 
 ## Build
+
+Use Meson 1.3 or newer, Ninja, and a C++23 toolchain with `std::expected` and `std::print`. Tests require Python 3. On Ubuntu 24.04 the CI toolchains are GCC 14 and Clang 20 with the GCC 14 standard library.
 
 ```sh
 meson setup build
@@ -529,8 +559,8 @@ If ASan conflicts with `b_lundef` for shared-library targets on Clang, add `-Db_
 |-----------------------|---------|----------------------------------------|
 | `build_tests`         | `true`  | Build the test suite (Catch2 v3)       |
 | `build_examples`      | `true`  | Build the examples                     |
-| `enable_clang_tidy`   | `false` | Reserved for opt-in clang-tidy targets |
-| `enable_format_check` | `false` | Reserved for opt-in format targets     |
+| `enable_clang_tidy`   | `false` | Adds the `clang-tidy` run target |
+| `enable_format_check` | `false` | Adds the `format-check` run target     |
 
 ### Tests
 
@@ -542,7 +572,7 @@ CtorWire is header-only; whichever route you pick only adds an include path and 
 
 ### Meson
 
-Copy `subprojects/ctorwire.wrap` (or use a git wrap) into your project, then:
+Vendor this repository as `subprojects/ctorwire`. The build file calls `meson.override_dependency('ctorwire', ctorwire_dep)`, so the downstream project can write:
 
 ```meson
 ctorwire_dep = dependency('ctorwire')
@@ -552,6 +582,18 @@ executable(
   'main.cpp',
   dependencies: [ctorwire_dep],
 )
+```
+
+A git wrap does the same job once you pin a commit. This tree does not ship `subprojects/ctorwire.wrap`, because there is no release tarball to hash. Write the wrap yourself and replace `REVISION`:
+
+```ini
+[wrap-git]
+url = https://github.com/kidoz/ctorwire.git
+revision = REVISION
+depth = 1
+
+[provide]
+ctorwire = ctorwire_dep
 ```
 
 ### pkg-config
@@ -596,8 +638,11 @@ CI must not disable warnings-as-errors, downgrade C++23, skip tests, ignore clan
 ## Limitations
 
 - C++23 still has no standard static reflection — dependencies must be declared via the `dependencies<T>` trait specialization.
-- `to_ref` does not extend the lifetime of the referenced object; the caller must keep it alive at least as long as the injector and any resolved handles.
-- Apart from singleton initialization (`std::call_once`), the library is not internally synchronized; external synchronization is required if a scope or child injector is shared across threads.
+- `to_ref` does not delete or extend the referenced object. Keep that object alive at least as long as the injector and every resolved `shared_ptr` or `weak_ptr`. The `weak_ptr` expires when the injector's control block is released, which can be before the object itself is destroyed.
+- A `memory_resource` must outlive all shared and weak handles to its allocations, including those held by injectors and scopes.
+- Apart from singleton and memoized initialization (`std::call_once`), the library is not internally synchronized; external synchronization is required if a scope or child injector is shared across threads.
+- `injector` and `child_injector` are immovable. A child injector and a `scope_guard` store the injector's address.
+- Re-entering `resolve` or `create` for a type already being resolved on this thread throws. Declared dependency cycles are still a compile-time `static_assert`.
 
 ## Roadmap
 
