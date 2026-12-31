@@ -2,6 +2,7 @@
 
 #include <ctorwire/ctorwire.hpp>
 
+#include <expected>
 #include <type_traits>
 
 namespace {
@@ -45,4 +46,51 @@ TEST_CASE("explicitly empty dependencies still default-construct", "[diagnostics
 
 TEST_CASE("lifetime enum values are distinct", "[diagnostics]") {
   STATIC_REQUIRE(ctorwire::lifetime::transient != ctorwire::lifetime::singleton);
+}
+
+namespace {
+
+struct ThrowingDiag {
+  ThrowingDiag() {
+    throw 42; // NOLINT(bugprone-std-exception-baseclass) intentionally non-std for catch(...) test
+  }
+};
+
+struct Tag {};
+
+} // namespace
+
+TEST_CASE("error record exposes message, default and explicit location", "[diagnostics]") {
+  const ctorwire::error def;
+  REQUIRE(def.message.empty());
+  const auto loc = std::source_location::current();
+  const ctorwire::error explicit_err{"boom", loc};
+  REQUIRE(explicit_err.message == "boom");
+  REQUIRE(explicit_err.location.line() == loc.line());
+}
+
+TEST_CASE("try_resolve error identifies requested type, operation, and unknown exception",
+          "[diagnostics]") {
+  auto injector = ctorwire::make_injector();
+  const auto res = injector.try_resolve<ThrowingDiag>();
+  REQUIRE_FALSE(res.has_value());
+  REQUIRE(res.error().message.starts_with("ctorwire: resolve failed for "));
+  REQUIRE(res.error().message.contains("ThrowingDiag"));
+  REQUIRE(res.error().message.contains("unknown exception"));
+}
+
+TEST_CASE("try_create error identifies requested type and operation", "[diagnostics]") {
+  auto injector = ctorwire::make_injector();
+  const auto res = injector.try_create<ThrowingDiag>();
+  REQUIRE_FALSE(res.has_value());
+  REQUIRE(res.error().message.starts_with("ctorwire: create failed for "));
+  REQUIRE(res.error().message.contains("ThrowingDiag"));
+}
+
+TEST_CASE("try_resolve on named type yields expected of unwrapped inner type", "[diagnostics]") {
+  auto injector = ctorwire::make_injector(ctorwire::instance<int, Tag>(5));
+  const auto res = injector.try_resolve<ctorwire::named<Tag, int>>();
+  static_assert(std::is_same_v<std::decay_t<decltype(res)>, std::expected<int, ctorwire::error>>);
+  REQUIRE(res.has_value());
+  REQUIRE(*res == 5);
 }

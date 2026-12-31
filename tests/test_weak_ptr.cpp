@@ -55,3 +55,33 @@ TEST_CASE("weak_ptr from a transient resolve expires immediately", "[weak_ptr]")
   // before we examine the weak ref, so it has expired.
   REQUIRE(weak.expired());
 }
+
+TEST_CASE("scoped weak_ptr stays alive with scope cache and expires after clear", "[weak_ptr]") {
+  auto injector = ctorwire::make_injector(ctorwire::bind<ICache>().to<InMemoryCache>().as_scoped());
+  ctorwire::scope request;
+  const auto guard = injector.enter_scope(request);
+
+  const auto weak = injector.resolve<std::weak_ptr<ICache>>();
+  REQUIRE(!weak.expired());
+
+  // The scope cache retains the strong handle until clear() or scope destruction.
+  injector.exit_scope();
+  REQUIRE(!weak.expired());
+  request.clear();
+  REQUIRE(weak.expired());
+}
+
+TEST_CASE("weak_ptr from instance<shared_ptr> and factory<shared_ptr> handles", "[weak_ptr]") {
+  const auto external = std::make_shared<InMemoryCache>();
+  struct Tag {};
+  auto injector = ctorwire::make_injector(
+      ctorwire::instance<std::shared_ptr<ICache>, Tag>(external),
+      ctorwire::factory<std::shared_ptr<ICache>>([] { return std::make_shared<InMemoryCache>(); }));
+  using NamedWeak = ctorwire::named<Tag, std::weak_ptr<ICache>>;
+  const auto instance_weak = injector.resolve<NamedWeak>();
+  const auto factory_weak = injector.resolve<std::weak_ptr<ICache>>();
+  REQUIRE(!instance_weak.expired());
+  REQUIRE(instance_weak.lock().get() == external.get());
+  // Fresh factory handle is dropped before weak_ptr is returned.
+  REQUIRE(factory_weak.expired());
+}

@@ -3,6 +3,8 @@
 #include <ctorwire/ctorwire.hpp>
 
 #include <memory>
+#include <optional>
+#include <type_traits>
 
 namespace {
 
@@ -167,4 +169,67 @@ TEST_CASE("a retained scope cannot reuse a previous injector's binding", "[scope
   REQUIRE(first != use_request());
   request.clear();
   REQUIRE(request.empty());
+}
+
+TEST_CASE("scope is neither copyable nor movable", "[scoped]") {
+  STATIC_REQUIRE(!std::is_copy_constructible_v<ctorwire::scope>);
+  STATIC_REQUIRE(!std::is_move_constructible_v<ctorwire::scope>);
+  STATIC_REQUIRE(!std::is_copy_assignable_v<ctorwire::scope>);
+  STATIC_REQUIRE(!std::is_move_assignable_v<ctorwire::scope>);
+}
+
+TEST_CASE("scope guards unlinked out of LIFO order leave no dangling stack links", "[scoped]") {
+  Session::constructed = 0;
+  auto injector = ctorwire::make_injector(ctorwire::bind<ISession>().to<Session>().as_scoped());
+  ctorwire::scope outer;
+  ctorwire::scope inner;
+
+  using Guard = decltype(injector.enter_scope(outer));
+  auto outer_guard = std::make_optional<Guard>(injector, outer);
+  {
+    const auto inner_guard = injector.enter_scope(inner);
+    outer_guard.reset();
+
+    REQUIRE(injector.current_scope() == &inner);
+    REQUIRE(injector.resolve<std::shared_ptr<ISession>>() != nullptr);
+  }
+  REQUIRE(injector.current_scope() == nullptr);
+
+  // Extra exits with an empty stack are harmless no-ops.
+  injector.exit_scope();
+  REQUIRE(injector.current_scope() == nullptr);
+}
+
+TEST_CASE("removing a middle scope guard keeps outer and inner linked", "[scoped]") {
+  auto injector = ctorwire::make_injector(ctorwire::bind<ISession>().to<Session>().as_scoped());
+  ctorwire::scope s1;
+  ctorwire::scope s2;
+  ctorwire::scope s3;
+
+  using Guard = decltype(injector.enter_scope(s1));
+  const auto g1 = std::make_optional<Guard>(injector, s1);
+  auto g2 = std::make_optional<Guard>(injector, s2);
+  {
+    const auto g3 = injector.enter_scope(s3);
+    g2.reset();
+    REQUIRE(injector.current_scope() == &s3);
+    injector.exit_scope();
+    REQUIRE(injector.current_scope() == &s1);
+    // g3 was already unlinked by exit_scope(); destroying it must not pop s1.
+  }
+  REQUIRE(injector.current_scope() == &s1);
+  static_cast<void>(g1);
+}
+
+TEST_CASE("scope clear drops cached instances and reports emptiness", "[scoped]") {
+  auto injector = ctorwire::make_injector(ctorwire::bind<ISession>().to<Session>().as_scoped());
+  ctorwire::scope s;
+  REQUIRE(s.empty());
+  const auto guard = injector.enter_scope(s);
+  const auto first = injector.resolve<std::shared_ptr<ISession>>();
+  REQUIRE_FALSE(s.empty());
+  s.clear();
+  REQUIRE(s.empty());
+  const auto second = injector.resolve<std::shared_ptr<ISession>>();
+  REQUIRE(first.get() != second.get());
 }

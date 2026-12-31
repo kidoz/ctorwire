@@ -19,9 +19,9 @@ class scope { // NOLINT(readability-identifier-naming)
 public:
   scope() = default;
   scope(const scope&) = delete;
-  scope(scope&&) noexcept = default;
+  scope(scope&&) = delete;
   scope& operator=(const scope&) = delete;
-  scope& operator=(scope&&) noexcept = default;
+  scope& operator=(scope&&) = delete;
   ~scope() = default;
 
   template <typename Key, typename T, typename Creator>

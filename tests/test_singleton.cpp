@@ -92,3 +92,70 @@ TEST_CASE("aggregate singleton initialization rejects reentry and permits a retr
   Reenter::on_construct = nullptr;
   REQUIRE(injector.resolve_all<Reenter>().size() == 1);
 }
+
+namespace {
+
+struct ILoop {
+  ILoop() = default;
+  ILoop(const ILoop&) = default;
+  ILoop(ILoop&&) = default;
+  ILoop& operator=(const ILoop&) = default;
+  ILoop& operator=(ILoop&&) = default;
+  virtual ~ILoop() = default;
+};
+
+struct LoopImpl final : ILoop {};
+
+struct CrossValue {
+  int value = 0;
+};
+
+} // namespace
+
+TEST_CASE("resolve_all factory reentry throws immediately instead of recursing",
+          "[singleton][cycle]") {
+  std::function<void()> callback;
+  auto injector = ctorwire::make_injector(ctorwire::factory<std::shared_ptr<ILoop>>([&callback] {
+    if (callback) {
+      callback();
+    }
+    return std::make_shared<LoopImpl>();
+  }));
+  callback = [&injector] { static_cast<void>(injector.resolve_all<ILoop>()); };
+
+  try {
+    static_cast<void>(injector.resolve_all<ILoop>());
+    FAIL("expected dependency cycle error");
+  } catch (const std::runtime_error& ex) {
+    REQUIRE(std::string{ex.what()}.contains("dependency cycle"));
+  }
+
+  callback = nullptr;
+  REQUIRE(injector.resolve_all<ILoop>().size() == 1);
+}
+
+TEST_CASE("nested resolve of same type on independent injectors is not a cycle",
+          "[singleton][cycle]") {
+  auto inj_b = ctorwire::make_injector(ctorwire::instance<CrossValue>(CrossValue{.value = 99}));
+  auto inj_a = ctorwire::make_injector(ctorwire::factory<CrossValue>([&inj_b] {
+    const auto from_b = inj_b.resolve<CrossValue>();
+    return CrossValue{.value = from_b.value + 1};
+  }));
+  REQUIRE(inj_a.resolve<CrossValue>().value == 100);
+}
+
+TEST_CASE("true cross-injector cycle still throws at runtime", "[singleton][cycle]") {
+  std::function<int()> to_b;
+  std::function<int()> to_a;
+  auto inj_a = ctorwire::make_injector(ctorwire::factory<int>([&to_b] { return to_b(); }));
+  auto inj_b = ctorwire::make_injector(ctorwire::factory<int>([&to_a] { return to_a(); }));
+  to_b = [&inj_b] { return inj_b.resolve<int>() + 1; };
+  to_a = [&inj_a] { return inj_a.resolve<int>() + 1; };
+
+  try {
+    static_cast<void>(inj_a.resolve<int>());
+    FAIL("expected cross-injector cycle error");
+  } catch (const std::runtime_error& ex) {
+    REQUIRE(std::string{ex.what()}.contains("dependency cycle"));
+  }
+}

@@ -35,8 +35,8 @@ namespace ctorwire::detail {
 // format_failure can throw std::bad_alloc. Let that propagate. Any other
 // failure while building the rich message falls back to a shorter string.
 template <typename MakeMessage>
-[[nodiscard]] inline error error_from_exception(std::string_view phase, std::string_view what,
-                                                MakeMessage make_message,
+[[nodiscard]] inline error error_from_exception(std::string_view phase, std::string_view type_name,
+                                                std::string_view what, MakeMessage make_message,
                                                 std::source_location loc) {
   try {
     return error{make_message(phase, what), loc};
@@ -45,38 +45,58 @@ template <typename MakeMessage>
   } catch (...) {
     std::string fallback = "ctorwire: ";
     fallback.append(phase);
+    fallback.append(type_name);
+    fallback.append(": ");
     fallback.append(what);
     return error{std::move(fallback), loc};
   }
 }
 
+// Runtime reentry key scoped to the injector and operation kind so independent
+// injectors resolving the same type on one thread do not trip false cycles.
+struct ResolutionKey { // NOLINT(readability-identifier-naming)
+  // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+  const void* injector;
+  std::type_index type;
+  bool aggregate;
+  // NOLINTEND(misc-non-private-member-variables-in-classes)
+
+  bool operator==(const ResolutionKey&) const = default;
+};
+
 template <typename Injector, typename Visited> class ChainResolver {
 public:
-  explicit ChainResolver(Injector& inj) noexcept : inj_{&inj} {}
+  ChainResolver(Injector& inj, scope* active_scope) noexcept
+      : inj_{&inj}, active_scope_{active_scope} {}
 
   template <typename T> decltype(auto) resolve() {
-    return inj_->template resolve_chain<T, Visited>();
+    return inj_->template resolve_chain<T, Visited>(active_scope_);
   }
 
   template <typename T> T create() {
-    return inj_->template create_chain<T, Visited>();
+    return inj_->template create_chain<T, Visited>(active_scope_);
   }
 
   template <typename Impl> std::shared_ptr<Impl> construct_shared() {
-    return inj_->template construct_shared_chain<Impl, Visited>();
+    return inj_->template construct_shared_chain<Impl, Visited>(active_scope_);
   }
 
   template <typename Impl> std::unique_ptr<Impl> construct_unique() {
-    return inj_->template construct_unique_chain<Impl, Visited>();
+    return inj_->template construct_unique_chain<Impl, Visited>(active_scope_);
   }
 
   template <typename Impl, typename Creator>
   std::shared_ptr<Impl> scope_get_or_create(const ScopeToken& token, Creator&& creator) {
-    return inj_->template scope_get_or_create<Impl>(token, std::forward<Creator>(creator));
+    if (active_scope_ == nullptr) {
+      throw std::runtime_error{"ctorwire: scoped binding resolved without an active scope; "
+                               "use injector.enter_scope(scope&) first"};
+    }
+    return active_scope_->template get_or_create<Impl>(token, std::forward<Creator>(creator));
   }
 
 private:
   Injector* inj_;
+  scope* active_scope_;
 };
 
 } // namespace ctorwire::detail
@@ -138,27 +158,27 @@ public:
   }
 
   template <typename T> T create() {
-    const ActiveGuard guard{std::type_index{typeid(T)}};
+    const ActiveGuard guard{ResolutionKey{this, std::type_index{typeid(T)}, false}};
     log<T>("create");
-    return create_chain<T, types<>>();
+    return create_chain<T, types<>>(active_scope());
   }
 
   template <typename T> decltype(auto) resolve() {
-    const ActiveGuard guard{std::type_index{typeid(T)}};
+    const ActiveGuard guard{ResolutionKey{this, std::type_index{typeid(T)}, false}};
     log<T>("resolve");
-    return resolve_chain<T, types<>>();
+    return resolve_chain<T, types<>>(active_scope());
   }
 
   template <typename T>
   [[nodiscard]] std::expected<named_inner_t<T>, error>
   try_resolve(std::source_location loc = std::source_location::current()) {
-    return attempt<named_inner_t<T>>("resolve failed: ", loc, [this] { return resolve<T>(); });
+    return attempt<named_inner_t<T>>("resolve failed for ", loc, [this] { return resolve<T>(); });
   }
 
   template <typename T>
   [[nodiscard]] std::expected<T, error>
   try_create(std::source_location loc = std::source_location::current()) {
-    return attempt<T>("create failed: ", loc, [this] { return create<T>(); });
+    return attempt<T>("create failed for ", loc, [this] { return create<T>(); });
   }
 
   template <typename T>
@@ -192,13 +212,8 @@ public:
   }
 
   template <typename I> [[nodiscard]] std::vector<std::shared_ptr<I>> resolve_all() {
-    std::vector<std::shared_ptr<I>> out;
-
-    if constexpr (has_parent) {
-      out = parent_->template resolve_all<I>();
-    }
-    std::apply([&](auto&... bs) { (collect_for<I>(out, bs), ...); }, bindings_);
-    return out;
+    const ActiveGuard guard{ResolutionKey{this, std::type_index{typeid(I)}, true}};
+    return resolve_all_with_scope<I>(active_scope());
   }
 
   // Resolve every binding for I and keep only those for which the predicate
@@ -224,13 +239,15 @@ public:
     return describe_bindings<Bindings...>();
   }
 
-  // Constructed in place in the caller's variable. The address is the frame
-  // exit_scope() pops, so the destructor must not put that scope back.
+  // Guard lifetime is tracked by an intrusive doubly-linked list so guards can
+  // be destroyed in any order and exit_scope() unlinks without dangling links.
   class scope_guard { // NOLINT(readability-identifier-naming)
   public:
     scope_guard(ResolutionEngine& inj, scope& entered) noexcept
-        : injector_{&inj}, prev_{inj.current_scope_}, previous_guard_{inj.current_guard_} {
-      inj.current_scope_ = &entered;
+        : injector_{&inj}, entered_{&entered}, prev_guard_{inj.current_guard_} {
+      if (inj.current_guard_ != nullptr) {
+        inj.current_guard_->next_guard_ = this;
+      }
       inj.current_guard_ = this;
     }
     scope_guard(const scope_guard&) = delete;
@@ -238,65 +255,92 @@ public:
     scope_guard& operator=(const scope_guard&) = delete;
     scope_guard& operator=(scope_guard&&) = delete;
     ~scope_guard() {
-      if (injector_->current_guard_ == this) {
-        pop();
-      }
+      unlink();
     }
 
   private:
     friend class ResolutionEngine;
 
-    void pop() noexcept {
-      injector_->current_scope_ = prev_;
-      injector_->current_guard_ = previous_guard_;
+    void unlink() noexcept {
+      if (unlinked_) {
+        return;
+      }
+      unlinked_ = true;
+      if (prev_guard_ != nullptr) {
+        prev_guard_->next_guard_ = next_guard_;
+      }
+      if (next_guard_ != nullptr) {
+        next_guard_->prev_guard_ = prev_guard_;
+      } else {
+        injector_->current_guard_ = prev_guard_;
+      }
+      prev_guard_ = nullptr;
+      next_guard_ = nullptr;
     }
 
     ResolutionEngine* injector_;
-    scope* prev_;
-    scope_guard* previous_guard_;
+    scope* entered_;
+    scope_guard* prev_guard_;
+    scope_guard* next_guard_ = nullptr;
+    bool unlinked_ = false;
   };
 
   [[nodiscard]] scope_guard enter_scope(scope& s) noexcept {
     return scope_guard{*this, s};
   }
 
-  // Pop one scope. The guard that entered it does not restore it later.
+  // Unlink the most recently entered still-active guard. Its guard object stays
+  // alive and later destructs as a no-op.
   void exit_scope() noexcept {
-    if (current_guard_ == nullptr) {
-      current_scope_ = nullptr;
-      return;
+    if (current_guard_ != nullptr) {
+      current_guard_->unlink();
     }
-    current_guard_->pop();
   }
 
   [[nodiscard]] scope* current_scope() noexcept {
-    return current_scope_;
+    return current_guard_ != nullptr ? current_guard_->entered_ : nullptr;
   }
 
 private:
-  template <typename T, typename Operation>
-  static std::expected<T, error> attempt(std::string_view phase, std::source_location loc,
-                                         Operation operation) {
-    try {
-      return operation();
-    } catch (const std::exception& ex) {
-      return std::unexpected{error_from_exception(phase, ex.what(), format_failure, loc)};
-    } catch (...) {
-      return std::unexpected{error_from_exception(phase, "unknown exception", format_failure, loc)};
+  [[nodiscard]] scope* active_scope() noexcept {
+    if (scope* local = current_scope(); local != nullptr) {
+      return local;
+    }
+    if constexpr (has_parent) {
+      return parent_->active_scope();
+    } else {
+      return nullptr;
     }
   }
 
-  template <typename Impl, typename Creator>
-  std::shared_ptr<Impl> scope_get_or_create(const ScopeToken& token, Creator&& creator) {
-    if (current_scope_ != nullptr) {
-      return current_scope_->template get_or_create<Impl>(token, std::forward<Creator>(creator));
+  template <typename T, typename Operation>
+  static std::expected<T, error> attempt(std::string_view phase, std::source_location loc,
+                                         Operation operation) {
+    const auto make_message = [](std::string_view p, std::string_view w) {
+      return format_failure(p, w, pretty_type_name<T>());
+    };
+    try {
+      return operation();
+    } catch (const std::exception& ex) {
+      return std::unexpected{
+          error_from_exception(phase, pretty_type_name<T>(), ex.what(), make_message, loc),
+      };
+    } catch (...) {
+      return std::unexpected{
+          error_from_exception(phase, pretty_type_name<T>(), "unknown exception", make_message,
+                               loc),
+      };
     }
+  }
+
+  template <typename I> std::vector<std::shared_ptr<I>> resolve_all_with_scope(scope* active) {
+    std::vector<std::shared_ptr<I>> out;
+
     if constexpr (has_parent) {
-      return parent_->template scope_get_or_create<Impl>(token, std::forward<Creator>(creator));
-    } else {
-      throw std::runtime_error{"ctorwire: scoped binding resolved without an active scope; "
-                               "use injector.enter_scope(scope&) first"};
+      out = parent_->template resolve_all_with_scope<I>(active);
     }
+    std::apply([&](auto&... bs) { (collect_for<I>(out, bs, active), ...); }, bindings_);
+    return out;
   }
 
   template <typename T, typename... Args> std::shared_ptr<T> allocate_shared(Args&&... args) {
@@ -318,39 +362,41 @@ private:
     }
   }
 
-  template <typename T, typename Visited> named_inner_t<T> resolve_chain() {
+  template <typename T, typename Visited> named_inner_t<T> resolve_chain(scope* active) {
     using Inner = named_inner_t<T>;
     using Label = named_label_t<T>;
     if constexpr (is_weak_ptr_v<Inner>) {
       using Shared = std::shared_ptr<weak_ptr_element_t<Inner>>;
-      return std::weak_ptr<weak_ptr_element_t<Inner>>{resolve_request<Shared, Label, Visited>()};
+      return std::weak_ptr<weak_ptr_element_t<Inner>>{
+          resolve_request<Shared, Label, Visited>(active),
+      };
     } else {
-      return resolve_request<Inner, Label, Visited>();
+      return resolve_request<Inner, Label, Visited>(active);
     }
   }
 
   // Delegate explicit bindings to their owner. Automatic construction always
   // stays at the requesting injector so its dependency overrides remain visible.
-  template <typename T, typename Label, typename Visited> T resolve_request() {
+  template <typename T, typename Label, typename Visited> T resolve_request(scope* active) {
     using Key = Request<Label, T>;
     using Local = Lookup<T, Label, Bindings...>;
     if constexpr (contains_type_v<Key, Visited>) {
       static_assert(always_false_v<Key>, "ctorwire: dependency cycle detected");
     } else if constexpr (Local::found) {
-      ChainResolver<ResolutionEngine, extend_visited_t<Visited, Key>> view{*this};
+      ChainResolver<ResolutionEngine, extend_visited_t<Visited, Key>> view{*this, active};
       return std::get<Local::index()>(bindings_).produce(view);
     } else if constexpr (provides<T, Label>()) {
-      return parent_->template resolve_request<T, Label, Visited>();
+      return parent_->template resolve_request<T, Label, Visited>(active);
     } else {
-      return construct_unbound<T, Label, extend_visited_t<Visited, Key>>();
+      return construct_unbound<T, Label, extend_visited_t<Visited, Key>>(active);
     }
   }
 
-  template <typename T, typename Label, typename Visited> T construct_unbound() {
+  template <typename T, typename Label, typename Visited> T construct_unbound(scope* active) {
     if constexpr (is_shared_ptr_v<T>) {
       using Service = shared_ptr_element_t<T>;
       if constexpr (std::is_same_v<Label, void> && !std::is_abstract_v<Service>) {
-        return construct_shared_chain<Service, Visited>();
+        return construct_shared_chain<Service, Visited>(active);
       } else {
         static_assert(always_false_v<Service>,
                       "ctorwire: no binding found for requested service type");
@@ -358,7 +404,7 @@ private:
     } else if constexpr (is_unique_ptr_v<T>) {
       using Service = unique_ptr_element_t<T>;
       if constexpr (std::is_same_v<Label, void> && !std::is_abstract_v<Service>) {
-        return construct_unique_chain<Service, Visited>();
+        return construct_unique_chain<Service, Visited>(active);
       } else {
         static_assert(always_false_v<Service>,
                       "ctorwire: no unique binding found for requested service type");
@@ -366,43 +412,45 @@ private:
     } else if constexpr (is_vector_of_shared_v<T>) {
       return {};
     } else {
-      return create_chain<T, Visited>();
+      return create_chain<T, Visited>(active);
     }
   }
 
-  template <typename T, typename Visited> T create_chain() {
+  template <typename T, typename Visited> T create_chain(scope* active) {
     using Key = Construction<T>;
     if constexpr (contains_type_v<Key, Visited>) {
       static_assert(always_false_v<T>, "ctorwire: dependency cycle detected");
     } else {
-      return create_value_chain<T, extend_visited_t<Visited, Key>>(dependencies_t<T>{});
+      return create_value_chain<T, extend_visited_t<Visited, Key>>(dependencies_t<T>{}, active);
     }
   }
 
-  template <typename Impl, typename Visited> std::shared_ptr<Impl> construct_shared_chain() {
+  template <typename Impl, typename Visited>
+  std::shared_ptr<Impl> construct_shared_chain(scope* active) {
     using Key = Construction<Impl>;
     if constexpr (contains_type_v<Key, Visited>) {
       static_assert(always_false_v<Impl>, "ctorwire: dependency cycle detected");
     } else {
       return make_shared_with_deps_chain<Impl, extend_visited_t<Visited, Key>>(
-          dependencies_t<Impl>{});
+          dependencies_t<Impl>{}, active);
     }
   }
 
-  template <typename Impl, typename Visited> std::unique_ptr<Impl> construct_unique_chain() {
+  template <typename Impl, typename Visited>
+  std::unique_ptr<Impl> construct_unique_chain(scope* active) {
     using Key = Construction<Impl>;
     if constexpr (contains_type_v<Key, Visited>) {
       static_assert(always_false_v<Impl>, "ctorwire: dependency cycle detected");
     } else {
       return make_unique_with_deps_chain<Impl, extend_visited_t<Visited, Key>>(
-          dependencies_t<Impl>{});
+          dependencies_t<Impl>{}, active);
     }
   }
 
   template <typename T, typename Visited, typename... Ds>
-  T create_value_chain(types<Ds...> /*tag*/) {
+  T create_value_chain(types<Ds...> /*tag*/, scope* active) {
     if constexpr (std::is_constructible_v<T, detail::named_inner_t<Ds>...>) {
-      return T(resolve_chain<Ds, Visited>()...);
+      return T(resolve_chain<Ds, Visited>(active)...);
     } else {
       static_assert(detail::always_false_v<T>,
                     "ctorwire: type is not constructible from declared dependencies");
@@ -410,9 +458,9 @@ private:
   }
 
   template <typename Impl, typename Visited, typename... Ds>
-  std::shared_ptr<Impl> make_shared_with_deps_chain(types<Ds...> /*tag*/) {
+  std::shared_ptr<Impl> make_shared_with_deps_chain(types<Ds...> /*tag*/, scope* active) {
     if constexpr (std::is_constructible_v<Impl, detail::named_inner_t<Ds>...>) {
-      return allocate_shared<Impl>(resolve_chain<Ds, Visited>()...);
+      return allocate_shared<Impl>(resolve_chain<Ds, Visited>(active)...);
     } else {
       static_assert(detail::always_false_v<Impl>,
                     "ctorwire: implementation is not constructible from declared dependencies");
@@ -420,9 +468,9 @@ private:
   }
 
   template <typename Impl, typename Visited, typename... Ds>
-  std::unique_ptr<Impl> make_unique_with_deps_chain(types<Ds...> /*tag*/) {
+  std::unique_ptr<Impl> make_unique_with_deps_chain(types<Ds...> /*tag*/, scope* active) {
     if constexpr (std::is_constructible_v<Impl, detail::named_inner_t<Ds>...>) {
-      return std::make_unique<Impl>(resolve_chain<Ds, Visited>()...);
+      return std::make_unique<Impl>(resolve_chain<Ds, Visited>(active)...);
     } else {
       static_assert(detail::always_false_v<Impl>,
                     "ctorwire: implementation is not constructible from declared dependencies");
@@ -435,10 +483,12 @@ private:
     }
   }
 
-  [[nodiscard]] static std::string format_failure(std::string_view phase,
-                                                  std::string_view what_text) {
+  [[nodiscard]] static std::string
+  format_failure(std::string_view phase, std::string_view what_text, std::string_view type_name) {
     std::string msg = "ctorwire: ";
     msg.append(phase);
+    msg.append(type_name);
+    msg.append(": ");
     msg.append(what_text);
     msg.append("\nAvailable bindings:\n");
     msg.append(format_describe(describe()));
@@ -446,15 +496,15 @@ private:
   }
 
   template <typename I, typename Binding>
-  void collect_for(std::vector<std::shared_ptr<I>>& out, Binding& binding) {
+  void collect_for(std::vector<std::shared_ptr<I>>& out, Binding& binding, scope* active) {
     using Result = Binding::request_type;
     using Key = Request<typename Binding::label, Result>;
     if constexpr (std::is_same_v<Result, std::shared_ptr<I>>) {
-      ChainResolver<ResolutionEngine, types<Key>> view{*this};
+      ChainResolver<ResolutionEngine, types<Key>> view{*this, active};
       out.push_back(binding.produce(view));
     } else if constexpr (std::is_same_v<typename Binding::tag, MultiBindingTag> &&
                          std::is_same_v<typename Binding::service_type, I>) {
-      ChainResolver<ResolutionEngine, types<Key>> view{*this};
+      ChainResolver<ResolutionEngine, types<Key>> view{*this, active};
       auto values = binding.produce(view);
       out.insert(out.end(), std::make_move_iterator(values.begin()),
                  std::make_move_iterator(values.end()));
@@ -463,7 +513,6 @@ private:
 
   Parent* parent_;
   std::tuple<Bindings...> bindings_;
-  scope* current_scope_ = nullptr;
   scope_guard* current_guard_ = nullptr;
   std::pmr::memory_resource* memory_ = nullptr;
   resolution_logger logger_;

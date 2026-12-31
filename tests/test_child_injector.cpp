@@ -299,3 +299,49 @@ TEST_CASE("an ancestor factory resolves its own binding even inside a child over
       }));
   REQUIRE(child.resolve<int>() == 42);
 }
+
+TEST_CASE("child scope applies to parent-owned scoped bindings resolved via child",
+          "[child][scoped]") {
+  auto parent = ctorwire::make_injector(ctorwire::bind<ILogger>().to<ParentLogger>().as_scoped());
+  auto child = ctorwire::make_child_injector(parent);
+  ctorwire::scope parent_scope;
+  ctorwire::scope child_scope;
+  const auto pg = parent.enter_scope(parent_scope);
+  const auto cg = child.enter_scope(child_scope);
+
+  const auto from_child = child.resolve<std::shared_ptr<ILogger>>();
+  const auto from_parent = parent.resolve<std::shared_ptr<ILogger>>();
+  REQUIRE(from_child != nullptr);
+  REQUIRE(from_parent != nullptr);
+  // Nearest active scope is child_scope, so both share one instance even when the
+  // binding belongs to parent; parent_scope separately holds its own instance.
+  REQUIRE(from_child.get() == child.resolve<std::shared_ptr<ILogger>>().get());
+  REQUIRE(from_child.get() != from_parent.get());
+}
+
+TEST_CASE("child-owned scoped binding uses nearest active ancestor scope when none on child",
+          "[child][scoped]") {
+  auto parent = ctorwire::make_injector();
+  auto child = ctorwire::make_child_injector(
+      parent, ctorwire::bind<ILogger>().to<ChildLogger>().as_scoped());
+  ctorwire::scope parent_scope;
+  const auto pg = parent.enter_scope(parent_scope);
+
+  const auto first = child.resolve<std::shared_ptr<ILogger>>();
+  REQUIRE(first != nullptr);
+  REQUIRE(child.resolve<std::shared_ptr<ILogger>>() == first);
+  REQUIRE(child.current_scope() == nullptr);
+}
+
+TEST_CASE("nearest active scope in a multi-level hierarchy wins", "[child][scoped]") {
+  auto root = ctorwire::make_injector(ctorwire::bind<ILogger>().to<ParentLogger>().as_scoped());
+  auto mid = ctorwire::make_child_injector(root);
+  auto leaf = ctorwire::make_child_injector(mid);
+  ctorwire::scope root_scope;
+  ctorwire::scope mid_scope;
+  const auto rg = root.enter_scope(root_scope);
+  const auto mg = mid.enter_scope(mid_scope);
+
+  REQUIRE(leaf.resolve<std::shared_ptr<ILogger>>() == mid.resolve<std::shared_ptr<ILogger>>());
+  REQUIRE(leaf.resolve<std::shared_ptr<ILogger>>() != root.resolve<std::shared_ptr<ILogger>>());
+}
