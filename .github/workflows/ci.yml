@@ -96,5 +96,8 @@ jobs:
       - name: Compile
         run: meson compile -C build
 
-      - name: Test
+      - name: Test (including example smoke runs)
         run: meson test -C build --print-errorlogs
+
+      - name: Packaging smoke (pkg-config + CMake)
+        run: scripts/run-packaging-smoke.sh

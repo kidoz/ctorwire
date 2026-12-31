@@ -6,9 +6,12 @@ example_sources = [
 
 foreach src : example_sources
   name = 'example_' + src.split('.')[0]
-  executable(
+  exe = executable(
     name,
     src,
     dependencies: [ctorwire_dep],
   )
+  if get_option('build_tests')
+    test(name, exe)
+  endif
 endforeach
