@@ -60,12 +60,25 @@ import('pkgconfig').generate(
   subdirs: ['.'],
 )
 
-# CMake import shim: installed at <libdir>/cmake/ctorwire/.
+# CMake import shim: installed at <prefix>/<libdir>/cmake/ctorwire/.
+# libdir may have several components (lib/x86_64-linux-gnu). Count them so the
+# generated file climbs back to the prefix instead of assuming exactly three ups.
 cmake_install_dir = get_option('libdir') / 'cmake' / 'ctorwire'
+cmake_ups = 2 # cmake/ctorwire
+foreach part : get_option('libdir').split('/')
+  if part != ''
+    cmake_ups += 1
+  endif
+endforeach
+prefix_rel = ''
+foreach _unused : range(cmake_ups)
+  prefix_rel += '../'
+endforeach
 
 cmake_config_data = configuration_data({
   'PACKAGE_VERSION': meson.project_version(),
   'INCLUDE_REL': get_option('includedir'),
+  'PREFIX_REL': prefix_rel,
 })
 
 configure_file(
