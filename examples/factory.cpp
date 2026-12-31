@@ -30,7 +30,7 @@ template <> struct ctorwire::dependencies<Client> {
 int main() try {
   auto injector = ctorwire::make_injector(
       ctorwire::factory<Config>([] { return Config{.url = "https://example", .retries = 2}; }));
-  auto client = injector.create<Client>();
+  const auto client = injector.create<Client>();
   client.call();
   return 0;
 } catch (...) {

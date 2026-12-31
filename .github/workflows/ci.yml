@@ -1,0 +1,100 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clang:
+    name: clang + format + tidy + asan/ubsan
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-20 clang-format-20 clang-tidy-20 g++-14 libclang-rt-20-dev \
+            ninja-build python3 python3-venv pkg-config
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/pip" install 'meson==1.12.1'
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
+
+      - name: Show versions
+        run: |
+          clang++ --version
+          clang-format --version
+          clang-tidy --version
+          meson --version
+          ninja --version
+
+      - name: Configure (default)
+        run: meson setup build
+
+      - name: Compile
+        run: meson compile -C build
+
+      - name: Test
+        run: meson test -C build --print-errorlogs
+
+      - name: Format check
+        run: scripts/check-format.sh
+
+      - name: clang-tidy
+        run: python3 scripts/run-clang-tidy.py build
+
+      - name: Configure (ASan + UBSan)
+        run: meson setup build-asan-ubsan -Db_sanitize=address,undefined -Dbuildtype=debug
+
+      - name: Compile (sanitizers)
+        run: meson compile -C build-asan-ubsan
+
+      - name: Test (sanitizers)
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+        run: meson test -C build-asan-ubsan --print-errorlogs
+
+  gcc:
+    name: gcc
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 ninja-build python3 python3-venv pkg-config
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/pip" install 'meson==1.12.1'
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
+
+      - name: Show versions
+        run: |
+          g++-14 --version
+          meson --version
+          ninja --version
+
+      - name: Configure
+        run: meson setup build
+
+      - name: Compile
+        run: meson compile -C build
+
+      - name: Test
+        run: meson test -C build --print-errorlogs

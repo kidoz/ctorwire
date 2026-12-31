@@ -8,7 +8,9 @@
 namespace ctorwire {
 
 struct error { // NOLINT(readability-identifier-naming)
-  std::string message;
+  // These two fields are the public error record.
+  std::string message; // NOLINT(misc-non-private-member-variables-in-classes)
+  // NOLINTNEXTLINE(misc-non-private-member-variables-in-classes)
   std::source_location location = std::source_location::current();
 
   error() = default;

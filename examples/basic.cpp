@@ -24,7 +24,7 @@ template <> struct ctorwire::dependencies<Server> {
 
 int main() try {
   auto injector = ctorwire::make_injector();
-  auto server = injector.create<Server>();
+  const auto server = injector.create<Server>();
   server.serve();
   return 0;
 } catch (...) {
