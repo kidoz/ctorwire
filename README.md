@@ -129,6 +129,10 @@ using resolution_logger =
 //   set_memory_resource(mr) / clear_memory_resource() / memory_resource()
 //   describe()                                   -> std::array<binding_descriptor, N>  (constexpr)
 
+std::string format_describe(std::span<const binding_descriptor> descriptors);
+std::string render_dot(std::span<const binding_descriptor> descriptors);
+std::string render_mermaid(std::span<const binding_descriptor> descriptors);
+
 }
 ```
 
@@ -144,7 +148,11 @@ Register at most one matching binding per request type and label in each injecto
 
 Singleton storage lives inside the binding object (held by the `injector`), so there is no global mutable registry and no dangling-reference risk for resolved `shared_ptr`s — the `shared_ptr` keeps the instance alive even after the injector goes away.
 
-Each scoped binding has its own cache slot in a `ctorwire::scope`, even when multiple injectors or multi-binding entries use the same implementation. A scope retains its cached instances until you clear or destroy it. Keep the scope and injector alive for the lifetime of the guard. Activate one with `injector.enter_scope(s)` (RAII guard); resolving a scoped binding without an active scope throws and is reported as a `ctorwire::error` if you use `try_resolve`. `exit_scope()` pops one scope. The guard that entered that scope does not put it back when the guard is destroyed.
+Each scoped binding has its own cache slot in a `ctorwire::scope`, even when multiple injectors or multi-binding entries use the same implementation. A scope retains its cached instances until you clear or destroy it. `ctorwire::scope` is non-copyable and non-movable so its cache address stays stable. Keep the scope and injector alive for the lifetime of the guard. Activate one with `injector.enter_scope(s)` (RAII guard); resolving a scoped binding without an active scope throws and is reported as a `ctorwire::error` if you use `try_resolve`.
+
+Guards track active scopes through an intrusive list: destroying guards out of order is safe and leaves the remaining active scopes linked correctly. `exit_scope()` unlinks and deactivates the most recently entered still-active guard without destroying its guard object, so that guard's destructor later does nothing; calling `exit_scope()` when no scope is active is a safe no-op.
+
+For a child injector, a scoped binding resolved through the child uses the nearest active scope found starting at the requesting child and walking up its ancestors — for both child-owned and ancestor-owned scoped bindings. If no scope is active anywhere in that chain, scoped resolution throws.
 
 ```cpp
 auto injector = ctorwire::make_injector(
@@ -173,7 +181,7 @@ auto injector = ctorwire::make_injector(
     }));
 ```
 
-Factories may be zero-argument or take the resolver by reference. The factory binding's service type matches the value `injector.resolve<Service>()` returns.
+Factories may be zero-argument or take the resolver by reference. If a callable supports both forms, the resolver-aware form is preferred. The `resolver` argument is a lightweight view supporting `resolve<T>()`, `create<T>()`, `construct_shared<Impl>()`, and `construct_unique<Impl>()` (not `resolve_all` or `try_resolve`). The factory binding's service type matches the value `injector.resolve<Service>()` returns.
 
 ## Value-instance bindings
 
@@ -239,7 +247,7 @@ if (auto cache = w.lock()) {
 }
 ```
 
-The weak ref is alive as long as the injector keeps the singleton alive (or for the duration of the active scope, in the scoped case). A `to_ref` binding keeps the same kind of control block, so its `weak_ptr` stays alive while the injector does. Resolving `weak_ptr<I>` against a transient binding yields an immediately-expired weak ref — that's a misuse and is documented as such.
+The weak ref is alive as long as the injector keeps the singleton alive. In the scoped case, the `scope` cache retains the instance until `scope::clear()` or scope destruction, so the weak ref can still lock after `exit_scope()` until the scope cache is cleared or destroyed. A `to_ref` binding keeps a control block with a no-op deleter, so its `weak_ptr` stays alive while the injector (or any copied handle) holds it, even after the referent object is destroyed. For `instance<std::shared_ptr<I>>` the weak ref lives as long as the external `shared_ptr` (or binding copy); for `factory<std::shared_ptr<I>>` it depends on how long the factory's returned handle lives. Resolving `weak_ptr<I>` against a transient binding yields an immediately-expired weak ref — that's a misuse and is documented as such.
 
 ## Predicate-driven aggregation
 
@@ -381,13 +389,13 @@ The callback receives a human-readable type spelling (extracted from `__PRETTY_F
 
 ### Graph-aware error messages
 
-`try_resolve<T>()` and `try_create<T>()` already wrap thrown exceptions in `std::expected<T, error>`. The error message also includes the output of `describe()` so the failure points at the shape of the bindings the injector actually has, not just `what()`:
+`try_resolve<T>()` and `try_create<T>()` wrap thrown exceptions in `std::expected<T, error>` with a message starting `ctorwire: resolve failed for <T>: ` or `ctorwire: create failed for <T>: ` (using the pretty type name of `T`). The message also appends `format_describe` output so the failure shows both the requested type and the bindings the injector actually has:
 
 ```text
-ctorwire: resolve failed: Throwing ctor exploded
+ctorwire: resolve failed for Throwing: Throwing ctor exploded
 Available bindings:
-  to       Plain   -> Plain          [transient]
-  factory  Config  -> <n/a>          [transient]
+  to  Plain -> Plain  [transient]
+  factory  Config -> <n/a>  [transient]
 ```
 
 This is purely additive — `try_resolve<T>` continues to set `error::location` to the call-site `std::source_location` and exposes `error::message` as a `std::string`.
@@ -415,11 +423,11 @@ multi    IPlugin -> AuditPlugin   (scoped, label=void)
 
 Each nonempty `bind_many` contributes one descriptor per entry in registration order. An empty collection contributes a single `<empty>` descriptor with lifetime `n/a`. Memoized factories report lifetime `memoized`. A child describes its own registrations.
 
-All field values are `std::string_view` slices into compiler-generated strings, so no allocations are required.
+Type-name fields are `std::string_view` slices into compiler-generated strings with static storage duration; fixed literals such as `kind` and `lifetime` are string literals, so `describe()` performs no heap allocations. `format_describe` formats each descriptor as `  <kind>  <service> -> <impl>  [<lifetime>]` plus an optional `, label=<label>` suffix.
 
 ### Render the graph as DOT or Mermaid
 
-`render_dot(span<binding_descriptor>)` and `render_mermaid(span<binding_descriptor>)` turn the descriptor array into a copy-pasteable diagram for visualization tools:
+`render_dot(std::span<const binding_descriptor>)` and `render_mermaid(std::span<const binding_descriptor>)` turn the descriptor array into a copy-pasteable diagram for visualization tools. Quotes and backslashes inside fields are escaped:
 
 ```cpp
 constexpr auto graph = decltype(injector)::describe();
@@ -443,10 +451,10 @@ Mermaid output (drop straight into Markdown / MkDocs / GitHub README):
 ```mermaid
 flowchart LR
   n0s["ILogger"] -->|"to / singleton"| n0i["ConsoleLogger"]
-  n1s["Config"] -->|"factory / transient"| n1i["(n/a)"]
+  n1s["Config"] -->|"factory / transient"| n1i["<n/a>"]
 ```
 
-Note: GitHub's Mermaid parser treats `<` and `>` inside node labels as HTML and refuses to render the block. When pasting `render_mermaid(...)` output that contains `<n/a>` / `<empty>` / template parameters, replace `<` `>` with `&lt;` `&gt;` (or with parentheses, as above) before committing.
+Note: GitHub's Mermaid parser treats `<` and `>` inside node labels as HTML and refuses to render the block. The block above shows exact renderer output; when pasting output that contains `<n/a>` / `<empty>` / template parameters, replace `<` `>` with `&lt;` `&gt;` (or with parentheses) before committing.
 
 ## Hierarchical (parent / child) injectors
 
@@ -467,7 +475,7 @@ auto logger = request.resolve<std::shared_ptr<ILogger>>();  // child override
 auto clock  = request.resolve<std::shared_ptr<IClock>>();   // falls through to root
 ```
 
-Child injectors compose. Explicit ancestor bindings resolve in the injector that owns them. If no injector binds a concrete type, the requesting child constructs it locally for value, `shared_ptr` and `unique_ptr` requests. Its dependencies see the child overrides. A local scoped binding uses the nearest active scope, starting at its own injector.
+Child injectors compose. Explicit ancestor bindings resolve in the injector that owns them. If no injector binds a concrete type, the requesting child constructs it locally for value, `shared_ptr` and `unique_ptr` requests. Its dependencies see the child overrides. Scoped bindings resolved through the child (including ancestor-owned scoped bindings) use the nearest active scope starting at the requesting child and walking up its parent chain.
 
 `resolve<T>()` for a value uses an ancestor `instance<T>` or `factory<T>` when one exists, including through nested children. When no ancestor provides `T`, the child constructs `T` from `dependencies<T>`, so constructor arguments see the child's overrides. `create<T>()` always constructs in the child and does not consult ancestor factories.
 
@@ -503,21 +511,19 @@ ctorwire: cannot have both instance and factory binding for the same service
 ctorwire: conflicting bindings for the same service
 ctorwire: factory callable must be invocable as f() or f(resolver&)
 ctorwire: no binding found for requested service type
+ctorwire: no unique binding found for requested service type
 ctorwire: dependency cycle detected
 ctorwire: more than one multi-binding matches requested service type
+ctorwire: more than one unique binding matches requested service type
+ctorwire: to_ref implementation type must derive from service type
+ctorwire: memoized_factory requires a copy-constructible service type
 ```
 
-Six negative tests cover five of these messages:
+The 18 lines above are all of the `static_assert` messages in the headers. 20 compile-fail tests in `tests/compile_fail/` cover every one of them (three cases cover `ctorwire: dependency cycle detected`: `dependency_cycle.cpp`, `named_dependency_cycle.cpp`, and `multi_cycle.cpp`). Every message above has at least one matching `EXPECT-ERROR` case registered in `tests/meson.build`.
 
-- `tests/compile_fail/missing_binding.cpp` — no binding found for requested service type
-- `tests/compile_fail/duplicate_binding.cpp` — more than one binding matches requested service type
-- `tests/compile_fail/impl_not_derived.cpp` — implementation type must derive from service type
-- `tests/compile_fail/not_constructible_from_deps.cpp` — type is not constructible from declared dependencies
-- `tests/compile_fail/dependency_cycle.cpp` and `tests/compile_fail/named_dependency_cycle.cpp` — dependency cycle detected
+Calling `resolve` or `create` again on the same injector for a type already being resolved at top level on the same thread — or reentering `resolve_all<I>()` for the same `I` on that same injector — throws `std::runtime_error` with `ctorwire: dependency cycle detected`. The same runtime error is thrown for indirect reentry during singleton or memoized initialization on that thread, and for cross-injector `resolve`/`create` cycles that revisit an already-active injector and type. Independent injectors resolving the same type on one thread do not trigger a false cycle. After a throwing initialization or cycle failure, a later call may retry. Declared dependency cycles in `dependencies` and `resolve`/`create` chains are still compile-time `static_assert`s.
 
-The other `ctorwire:` lines above are `static_assert` text in the headers and do not each have a compile-fail test. Calling `resolve` or `create` again for a type that is already being resolved on the same thread throws `std::runtime_error` with `ctorwire: dependency cycle detected`. The same diagnostic applies to indirect reentry during singleton or memoized initialization on that thread. After an initialization exception, a later call may retry.
-
-Resolving `std::shared_ptr<Concrete>` with no matching binding or factory constructs `Concrete` through its declared `dependencies<Concrete>` list. Resolving `std::shared_ptr<I>` for an abstract interface with no matching binding fails at compile time with `ctorwire: no binding found for requested service type`.
+Resolving `std::shared_ptr<Concrete>` with no matching binding or factory constructs `Concrete` through its declared `dependencies<Concrete>` list. Resolving `std::shared_ptr<I>` for an abstract interface with no matching binding fails at compile time with `ctorwire: no binding found for requested service type`; `std::unique_ptr<I>` without an `as_unique` binding fails with `ctorwire: no unique binding found for requested service type`.
 
 Runtime errors (throwing constructors, missing scope, allocation failure) are surfaced through `try_resolve<T>` / `try_create<T>` as `std::expected<T, ctorwire::error>`.
 
@@ -543,15 +549,15 @@ clang-tidy (after a build directory exists):
 python3 scripts/run-clang-tidy.py build
 ```
 
-Sanitizer build:
+Sanitizer build (`UBSAN_OPTIONS=halt_on_error=1` makes UB fail tests instead of only printing to stderr):
 
 ```sh
 meson setup build-asan-ubsan -Db_sanitize=address,undefined -Dbuildtype=debug
 meson compile -C build-asan-ubsan
-meson test -C build-asan-ubsan
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 meson test -C build-asan-ubsan
 ```
 
-If ASan conflicts with `b_lundef` for shared-library targets on Clang, add `-Db_lundef=false`.
+Leak detection (`ASAN_OPTIONS=detect_leaks=1`) works on Linux CI; Apple clang's ASan runtime on macOS does not support LeakSanitizer. If ASan conflicts with `b_lundef` for shared-library targets on Clang, add `-Db_lundef=false`.
 
 ### Meson options
 
@@ -564,7 +570,7 @@ If ASan conflicts with `b_lundef` for shared-library targets on Clang, add `-Db_
 
 ### Tests
 
-Tests use **Catch2 v3** via Meson WrapDB (`subprojects/catch2.wrap`). Meson downloads and builds Catch2 automatically the first time you configure.
+Tests use **Catch2 v3** via Meson WrapDB (`subprojects/catch2.wrap`). Meson downloads and builds Catch2 automatically the first time you configure. `meson test` runs 47 tests when `build_tests=true` and `build_examples=true` (defaults): 24 Catch2 suites, 20 compile-fail checks, and 3 example smoke runs.
 
 ## Consume CtorWire
 
@@ -616,12 +622,18 @@ target_link_libraries(my_target PRIVATE ctorwire::ctorwire)
 
 If your install prefix is non-standard, point CMake at it via `-DCMAKE_PREFIX_PATH=<prefix>`.
 
+To verify installed headers, `ctorwire.pc`, and the CMake shim end to end in a temporary prefix, run:
+
+```sh
+scripts/run-packaging-smoke.sh
+```
+
 ## Continuous integration
 
-The recommended CI runs normal build, tests, format check, clang-tidy, and ASan/UBSan. A GitHub Actions workflow is provided in `.github/workflows/ci.yml` with two jobs:
+The recommended CI runs normal build, tests (including example smoke runs and compile-fail diagnostics), format check, clang-tidy, packaging consumption smoke, and ASan/UBSan. A GitHub Actions workflow is provided in `.github/workflows/ci.yml` with two jobs:
 
-- **clang** — `meson setup`, `meson compile`, `meson test`, `scripts/check-format.sh`, `scripts/run-clang-tidy.py`, plus an `-Db_sanitize=address,undefined` rebuild and re-test.
-- **gcc** — same baseline build + tests under GCC 14 to catch compiler-specific divergence.
+- **clang** — `meson setup`, `meson compile`, `meson test`, `scripts/check-format.sh`, `scripts/run-clang-tidy.py`, plus an `-Db_sanitize=address,undefined` rebuild and re-test with `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` and `ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1`.
+- **gcc** — baseline build + tests under GCC 14 to catch compiler-specific divergence, plus `scripts/run-packaging-smoke.sh` (pkg-config and CMake consumer smoke against an installed prefix).
 
 CI must not disable warnings-as-errors, downgrade C++23, skip tests, ignore clang-tidy findings, or ignore sanitizer failures. Fix the underlying issue instead.
 
@@ -641,8 +653,8 @@ CI must not disable warnings-as-errors, downgrade C++23, skip tests, ignore clan
 - `to_ref` does not delete or extend the referenced object. Keep that object alive at least as long as the injector and every resolved `shared_ptr` or `weak_ptr`. The `weak_ptr` expires when the injector's control block is released, which can be before the object itself is destroyed.
 - A `memory_resource` must outlive all shared and weak handles to its allocations, including those held by injectors and scopes.
 - Apart from singleton and memoized initialization (`std::call_once`), the library is not internally synchronized; external synchronization is required if a scope or child injector is shared across threads.
-- `injector` and `child_injector` are immovable. A child injector and a `scope_guard` store the injector's address.
-- Re-entering `resolve` or `create` for a type already being resolved on this thread throws. Declared dependency cycles are still a compile-time `static_assert`.
+- `injector` and `child_injector` are immovable, and `scope` is non-copyable and non-movable. A child injector stores its parent's address, and a `scope_guard` stores the injector and scope addresses — keep them alive while the guard is active.
+- Runtime reentry guards catch `resolve`/`create` cycles per injector and `resolve_all` reentry per injector, plus singleton/memoized slot reentry. Declared dependency cycles in the resolved template chain are still a compile-time `static_assert`.
 
 ## Roadmap
 
