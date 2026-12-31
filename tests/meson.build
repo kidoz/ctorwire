@@ -49,31 +49,34 @@ executable(
   install: false,
 )
 
-python = import('python').find_installation('python3', required: false)
+python = import('python').find_installation('python3', required: true)
 
-if python.found()
-  compile_fail_runner = files('../scripts/run-compile-fail.py')
-  ctorwire_include_dir = meson.project_source_root() / 'include'
+compile_fail_runner = files('../scripts/run-compile-fail.py')
+ctorwire_include_dir = meson.project_source_root() / 'include'
 
-  compile_fail_sources = [
-    'compile_fail/missing_binding.cpp',
-    'compile_fail/duplicate_binding.cpp',
-    'compile_fail/impl_not_derived.cpp',
-    'compile_fail/not_constructible_from_deps.cpp',
-    'compile_fail/dependency_cycle.cpp',
-  ]
+compile_fail_flags = cpp.get_supported_arguments(['-ferror-limit=0'])
 
-  foreach cf : compile_fail_sources
-    cf_name = 'compile_fail_' + cf.split('/')[1].split('.')[0]
-    test(
-      cf_name,
-      python,
-      args: [
-        compile_fail_runner,
-        cpp.cmd_array()[0],
-        meson.current_source_dir() / cf,
-        ctorwire_include_dir,
-      ],
-    )
-  endforeach
-endif
+compile_fail_sources = [
+  'compile_fail/missing_binding.cpp',
+  'compile_fail/duplicate_binding.cpp',
+  'compile_fail/impl_not_derived.cpp',
+  'compile_fail/not_constructible_from_deps.cpp',
+  'compile_fail/dependency_cycle.cpp',
+  'compile_fail/named_dependency_cycle.cpp',
+]
+
+foreach cf : compile_fail_sources
+  cf_name = 'compile_fail_' + cf.split('/')[1].split('.')[0]
+  test(
+    cf_name,
+    python,
+    args: [
+      compile_fail_runner,
+      cpp.cmd_array(),
+      '--',
+      meson.current_source_dir() / cf,
+      ctorwire_include_dir,
+      compile_fail_flags,
+    ],
+  )
+endforeach
