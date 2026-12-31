@@ -39,7 +39,7 @@ TEST_CASE("specialized dependencies trait reports declared parameters", "[diagno
 
 TEST_CASE("explicitly empty dependencies still default-construct", "[diagnostics]") {
   auto injector = ctorwire::make_injector();
-  auto dep = injector.create<Dep>();
+  const auto dep = injector.create<Dep>();
   REQUIRE(dep.value == 1);
 }
 

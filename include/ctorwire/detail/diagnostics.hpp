@@ -20,14 +20,17 @@ template <typename T> constexpr std::string_view pretty_type_name() noexcept {
     return fn;
   } else {
     constexpr auto start = begin + 4;
-    constexpr auto end = fn.rfind(']');
-    if constexpr (end == std::string_view::npos || end <= start) {
-      return fn.substr(start);
-    } else {
-      return fn.substr(start, end - start);
+    // GCC appends aliases after the first semicolon.
+    constexpr auto suffix = fn.find(';', start);
+    constexpr auto end = suffix == std::string_view::npos ? fn.rfind(']') : suffix;
+    auto name = fn;
+    name.remove_prefix(start);
+    if constexpr (end != std::string_view::npos && end > start) {
+      name.remove_suffix(fn.size() - end);
     }
+    return name;
   }
-#elif defined(_MSC_VER)
+#elifdef _MSC_VER
   constexpr std::string_view fn{__FUNCSIG__};
   constexpr auto marker = std::string_view{"pretty_type_name<"};
   constexpr auto begin = fn.find(marker);
@@ -36,11 +39,12 @@ template <typename T> constexpr std::string_view pretty_type_name() noexcept {
   } else {
     constexpr auto start = begin + marker.size();
     constexpr auto end = fn.rfind(">(");
-    if constexpr (end == std::string_view::npos || end <= start) {
-      return fn.substr(start);
-    } else {
-      return fn.substr(start, end - start);
+    auto name = fn;
+    name.remove_prefix(start);
+    if constexpr (end != std::string_view::npos && end > start) {
+      name.remove_suffix(fn.size() - end);
     }
+    return name;
   }
 #else
   return std::string_view{typeid(T).name()};
