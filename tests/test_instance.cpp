@@ -65,11 +65,11 @@ TEST_CASE("instance binding feeds dependent services via create", "[instance]") 
 }
 
 TEST_CASE("instance<shared_ptr<I>> resolves as the supplied shared_ptr", "[instance]") {
-  auto fixed = std::make_shared<FixedCounter>(99);
+  const auto fixed = std::make_shared<FixedCounter>(99);
   auto injector = ctorwire::make_injector(ctorwire::instance<std::shared_ptr<ICounter>>(fixed));
 
-  auto first = injector.resolve<std::shared_ptr<ICounter>>();
-  auto second = injector.resolve<std::shared_ptr<ICounter>>();
+  const auto first = injector.resolve<std::shared_ptr<ICounter>>();
+  const auto second = injector.resolve<std::shared_ptr<ICounter>>();
 
   REQUIRE(first.get() == fixed.get());
   REQUIRE(second.get() == fixed.get());

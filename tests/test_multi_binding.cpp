@@ -50,7 +50,7 @@ TEST_CASE("bind_many returns every registered implementation", "[multi]") {
   auto injector = ctorwire::make_injector(
       ctorwire::bind_many<IPlugin>().to<PluginA>().to<PluginB>().to<PluginC>());
 
-  auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
   REQUIRE(plugins.size() == 3);
 
   std::set<int> ids;
@@ -63,7 +63,7 @@ TEST_CASE("bind_many returns every registered implementation", "[multi]") {
 TEST_CASE("bind_many with no impls resolves to an empty vector", "[multi]") {
   auto injector = ctorwire::make_injector(ctorwire::bind_many<IPlugin>());
 
-  auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
   REQUIRE(plugins.empty());
 }
 
@@ -79,7 +79,7 @@ TEST_CASE("multi-binding feeds App through dependencies trait", "[multi]") {
 
 TEST_CASE("missing multi-binding resolves to an empty vector", "[multi]") {
   auto injector = ctorwire::make_injector();
-  auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto plugins = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
   REQUIRE(plugins.empty());
 }
 
@@ -87,7 +87,7 @@ TEST_CASE("child injector falls through to parent multi-binding", "[multi]") {
   auto parent = ctorwire::make_injector(ctorwire::bind_many<IPlugin>().to<PluginA>().to<PluginB>());
 
   auto child = ctorwire::make_child_injector(parent);
-  auto plugins = child.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto plugins = child.resolve<std::vector<std::shared_ptr<IPlugin>>>();
 
   REQUIRE(plugins.size() == 2);
 }
@@ -115,4 +115,20 @@ TEST_CASE("child injector overrides parent multi-binding when one is local", "[m
   auto plugins = child.resolve<std::vector<std::shared_ptr<IPlugin>>>();
   REQUIRE(plugins.size() == 1);
   REQUIRE(plugins.at(0)->id() == 3);
+}
+
+TEST_CASE("scoped contributions are distinct across labels and positions", "[multi]") {
+  struct A {};
+  struct B {};
+  using Plugins = std::vector<std::shared_ptr<IPlugin>>;
+  auto injector = ctorwire::make_injector(
+      ctorwire::bind_many<IPlugin, A>().to_scoped<PluginA>().to_scoped<PluginA>(),
+      ctorwire::bind_many<IPlugin, B>().to_scoped<PluginA>());
+  ctorwire::scope request;
+  const auto guard = injector.enter_scope(request);
+  const auto first = injector.resolve<ctorwire::named<A, Plugins>>();
+  const auto second = injector.resolve<ctorwire::named<B, Plugins>>();
+  REQUIRE(first.at(0) != first.at(1));
+  REQUIRE(first.at(0) != second.at(0));
+  REQUIRE(first == injector.resolve<ctorwire::named<A, Plugins>>());
 }

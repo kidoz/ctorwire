@@ -47,13 +47,14 @@ template <> struct ctorwire::dependencies<App> {
   using type = ctorwire::types<std::shared_ptr<ILogger>>;
 };
 
-TEST_CASE("to_ref returns aliasing shared_ptr that does not own", "[to_ref]") {
+TEST_CASE("to_ref shares one control block and does not delete the object", "[to_ref]") {
   CountingLogger logger;
   auto injector = ctorwire::make_injector(ctorwire::bind<ILogger>().to_ref(logger));
 
-  auto handle = injector.resolve<std::shared_ptr<ILogger>>();
+  const auto handle = injector.resolve<std::shared_ptr<ILogger>>();
   REQUIRE(handle.get() == &logger);
-  REQUIRE(handle.use_count() == 0); // aliasing-only shared_ptr has zero use count
+  // The binding holds one owner and the handle is a second copy.
+  REQUIRE(handle.use_count() == 2);
 }
 
 TEST_CASE("to_ref binding mutates the original referenced object", "[to_ref]") {
@@ -73,9 +74,25 @@ TEST_CASE("to_ref returns the same underlying object for every resolve", "[to_re
   CountingLogger logger;
   auto injector = ctorwire::make_injector(ctorwire::bind<ILogger>().to_ref(logger));
 
-  auto a = injector.resolve<std::shared_ptr<ILogger>>();
-  auto b = injector.resolve<std::shared_ptr<ILogger>>();
+  const auto a = injector.resolve<std::shared_ptr<ILogger>>();
+  const auto b = injector.resolve<std::shared_ptr<ILogger>>();
 
   REQUIRE(a.get() == b.get());
   REQUIRE(a.get() == &logger);
+  // binding + a + b
+  REQUIRE(a.use_count() == 3);
+}
+
+TEST_CASE("weak_ptr from to_ref stays alive while the injector holds the binding", "[to_ref]") {
+  CountingLogger logger;
+  std::weak_ptr<ILogger> weak;
+  {
+    auto injector = ctorwire::make_injector(ctorwire::bind<ILogger>().to_ref(logger));
+    weak = injector.resolve<std::weak_ptr<ILogger>>();
+    REQUIRE_FALSE(weak.expired());
+    const auto locked = weak.lock();
+    REQUIRE(locked.get() == &logger);
+  }
+  REQUIRE(weak.expired());
+  REQUIRE(logger.count() == 0);
 }

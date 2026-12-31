@@ -34,9 +34,9 @@ TEST_CASE("transient binding returns a new instance each resolve", "[transient]"
   Widget::constructed = 0;
   auto injector = ctorwire::make_injector(ctorwire::bind<IWidget>().to<Widget>().as_transient());
 
-  auto first = injector.resolve<std::shared_ptr<IWidget>>();
-  auto second = injector.resolve<std::shared_ptr<IWidget>>();
-  auto third = injector.resolve<std::shared_ptr<IWidget>>();
+  const auto first = injector.resolve<std::shared_ptr<IWidget>>();
+  const auto second = injector.resolve<std::shared_ptr<IWidget>>();
+  const auto third = injector.resolve<std::shared_ptr<IWidget>>();
 
   REQUIRE(first.get() != second.get());
   REQUIRE(second.get() != third.get());

@@ -4,6 +4,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -22,9 +25,9 @@ TEST_CASE("memoized_factory invokes the callable at most once", "[memoized]") {
     return Config{.seed = 42};
   }));
 
-  auto first = injector.resolve<Config>();
-  auto second = injector.resolve<Config>();
-  auto third = injector.resolve<Config>();
+  const auto first = injector.resolve<Config>();
+  const auto second = injector.resolve<Config>();
+  const auto third = injector.resolve<Config>();
 
   REQUIRE(calls.load() == 1);
   REQUIRE(first.seed == 42);
@@ -58,4 +61,37 @@ TEST_CASE("memoized_factory is thread-safe across concurrent resolves", "[memoiz
   for (const auto& c : results) {
     REQUIRE(c.seed == 7);
   }
+}
+
+TEST_CASE("reentering resolve inside memoized_factory throws", "[memoized]") {
+  std::function<int()> reenter;
+  auto injector =
+      ctorwire::make_injector(ctorwire::memoized_factory<int>([&reenter] { return reenter(); }));
+  reenter = [&injector] { return injector.resolve<int>(); };
+
+  try {
+    injector.resolve<int>();
+    FAIL("expected a dependency cycle");
+  } catch (const std::runtime_error& ex) {
+    REQUIRE(std::string{ex.what()}.contains("dependency cycle"));
+  }
+
+  reenter = [] { return 4; };
+  REQUIRE(injector.resolve<int>() == 4);
+}
+
+template <> struct ctorwire::dependencies<Config> {
+  using type = ctorwire::types<int>;
+};
+
+TEST_CASE("indirect reentry into memoized initialization fails and can retry", "[memoized]") {
+  std::function<int()> callback;
+  auto injector =
+      ctorwire::make_injector(ctorwire::memoized_factory<int>([&callback] { return callback(); }));
+  callback = [&injector] { return injector.resolve<int>(); };
+  const auto result = injector.try_create<Config>();
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().message.contains("dependency cycle"));
+  callback = [] { return 7; };
+  REQUIRE(injector.create<Config>().seed == 7);
 }

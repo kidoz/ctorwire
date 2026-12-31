@@ -16,7 +16,7 @@ template <typename T> struct dependencies { // NOLINT(readability-identifier-nam
   using type = types<>;
 };
 
-template <typename T> using dependencies_t = typename dependencies<T>::type;
+template <typename T> using dependencies_t = dependencies<T>::type;
 
 // named<Label, T> wraps a dependency type with a tag for named-binding resolution.
 // Use it inside `dependencies<T>::type` when a constructor argument should be resolved
@@ -48,7 +48,7 @@ template <typename T> struct SharedPtrElement<std::shared_ptr<T>> {
   using type = T;
 };
 
-template <typename T> using shared_ptr_element_t = typename SharedPtrElement<T>::type;
+template <typename T> using shared_ptr_element_t = SharedPtrElement<T>::type;
 
 template <typename T> struct IsVectorOfShared : std::false_type {};
 
@@ -63,7 +63,7 @@ template <typename U, typename A> struct VectorOfSharedElement<std::vector<std::
   using type = U;
 };
 
-template <typename T> using vector_of_shared_element_t = typename VectorOfSharedElement<T>::type;
+template <typename T> using vector_of_shared_element_t = VectorOfSharedElement<T>::type;
 
 template <typename T> struct IsUniquePtr : std::false_type {};
 
@@ -77,7 +77,7 @@ template <typename U, typename D> struct UniquePtrElement<std::unique_ptr<U, D>>
   using type = U;
 };
 
-template <typename T> using unique_ptr_element_t = typename UniquePtrElement<T>::type;
+template <typename T> using unique_ptr_element_t = UniquePtrElement<T>::type;
 
 template <typename T> struct IsWeakPtr : std::false_type {};
 
@@ -91,7 +91,7 @@ template <typename U> struct WeakPtrElement<std::weak_ptr<U>> {
   using type = U;
 };
 
-template <typename T> using weak_ptr_element_t = typename WeakPtrElement<T>::type;
+template <typename T> using weak_ptr_element_t = WeakPtrElement<T>::type;
 
 template <typename Needle, typename List> struct ContainsType : std::false_type {};
 
@@ -108,7 +108,7 @@ template <typename... Vs, typename T> struct ExtendVisited<types<Vs...>, T> {
   using type = types<Vs..., T>;
 };
 
-template <typename List, typename T> using extend_visited_t = typename ExtendVisited<List, T>::type;
+template <typename List, typename T> using extend_visited_t = ExtendVisited<List, T>::type;
 
 template <typename T> struct IsNamed : std::false_type {};
 
@@ -124,7 +124,7 @@ template <typename L, typename T> struct NamedLabel<named<L, T>> {
   using type = L;
 };
 
-template <typename T> using named_label_t = typename NamedLabel<T>::type;
+template <typename T> using named_label_t = NamedLabel<T>::type;
 
 template <typename T> struct NamedInner {
   using type = T;
@@ -134,7 +134,7 @@ template <typename L, typename T> struct NamedInner<named<L, T>> {
   using type = T;
 };
 
-template <typename T> using named_inner_t = typename NamedInner<T>::type;
+template <typename T> using named_inner_t = NamedInner<T>::type;
 
 } // namespace ctorwire::detail
 

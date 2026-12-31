@@ -42,7 +42,7 @@ TEST_CASE("resolve_filtered keeps only impls satisfying the predicate", "[fold]"
                               ctorwire::bind_one_of<IPlugin, HeavyPlugin>().as_singleton(),
                               ctorwire::bind_one_of<IPlugin, GiantPlugin>().as_singleton());
 
-  auto small = injector.resolve_filtered<IPlugin>(
+  const auto small = injector.resolve_filtered<IPlugin>(
       [](const std::shared_ptr<IPlugin>& p) { return p->weight() < 50; });
 
   REQUIRE(small.size() == 2);
@@ -55,7 +55,7 @@ TEST_CASE("child injector exposes resolve_filtered / fold_resolve", "[fold][chil
       parent, ctorwire::bind_one_of<IPlugin, HeavyPlugin>().as_singleton(),
       ctorwire::bind_one_of<IPlugin, GiantPlugin>().as_singleton());
 
-  auto small = child.resolve_filtered<IPlugin>(
+  const auto small = child.resolve_filtered<IPlugin>(
       [](const std::shared_ptr<IPlugin>& p) { return p->weight() < 50; });
   REQUIRE(small.size() == 2);
 

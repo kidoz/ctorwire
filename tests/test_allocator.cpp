@@ -12,6 +12,7 @@ class CountingResource final : public std::pmr::memory_resource {
 public:
   // NOLINTBEGIN(misc-non-private-member-variables-in-classes,cppcoreguidelines-non-private-member-variables-in-classes)
   std::size_t allocations = 0;
+  std::size_t deallocations = 0;
   std::size_t bytes = 0;
   // NOLINTEND(misc-non-private-member-variables-in-classes,cppcoreguidelines-non-private-member-variables-in-classes)
 
@@ -24,6 +25,7 @@ private:
     return upstream_->allocate(size, alignment);
   }
   void do_deallocate(void* ptr, std::size_t size, std::size_t alignment) override {
+    ++deallocations;
     upstream_->deallocate(ptr, size, alignment);
   }
   [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
@@ -48,7 +50,7 @@ TEST_CASE("set_memory_resource routes shared_ptr allocations through PMR", "[all
 
   // Singleton: subsequent resolves should not allocate again.
   const auto allocs_after_first = resource.allocations;
-  auto second = injector.resolve<std::shared_ptr<Service>>();
+  const auto second = injector.resolve<std::shared_ptr<Service>>();
   REQUIRE(first.get() == second.get());
   REQUIRE(resource.allocations == allocs_after_first);
 }
@@ -74,4 +76,27 @@ TEST_CASE("child injector inherits parent memory resource when its own is unset"
   auto child = ctorwire::make_child_injector(parent);
   child.resolve<std::shared_ptr<Service>>();
   REQUIRE(resource.allocations >= 1);
+}
+
+TEST_CASE("PMR control block survives until the final weak reference is released", "[allocator]") {
+  CountingResource resource;
+  std::weak_ptr<Service> weak;
+  {
+    auto injector = ctorwire::make_injector(ctorwire::bind<Service>().to<Service>().as_singleton());
+    injector.set_memory_resource(&resource);
+    weak = injector.resolve<std::weak_ptr<Service>>();
+  }
+  REQUIRE(weak.expired());
+  REQUIRE(resource.deallocations < resource.allocations);
+  weak.reset();
+  REQUIRE(resource.deallocations == resource.allocations);
+}
+
+TEST_CASE("try_resolve reports allocation failure and singleton initialization retries",
+          "[allocator]") {
+  auto injector = ctorwire::make_injector(ctorwire::bind<Service>().to<Service>().as_singleton());
+  injector.set_memory_resource(std::pmr::null_memory_resource());
+  REQUIRE_FALSE(injector.try_resolve<std::shared_ptr<Service>>().has_value());
+  injector.clear_memory_resource();
+  REQUIRE(injector.resolve<std::shared_ptr<Service>>() != nullptr);
 }

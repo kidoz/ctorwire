@@ -1,12 +1,19 @@
 #ifndef CTORWIRE_SCOPE_HPP
 #define CTORWIRE_SCOPE_HPP
 
+#include <any>
 #include <memory>
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 namespace ctorwire {
+
+namespace detail {
+struct ScopeSlot {};
+using ScopeToken = std::shared_ptr<const ScopeSlot>;
+} // namespace detail
 
 class scope { // NOLINT(readability-identifier-naming)
 public:
@@ -17,18 +24,15 @@ public:
   scope& operator=(scope&&) noexcept = default;
   ~scope() = default;
 
-  // get_or_create caches one shared_ptr<T> per Key, where Key is a binding's
-  // own type. This keeps two scoped bindings with the same Impl but different
-  // labels (or different services) cached as distinct instances within a scope.
   template <typename Key, typename T, typename Creator>
   std::shared_ptr<T> get_or_create(Creator&& creator) {
-    const auto idx = std::type_index{typeid(Key)};
-    if (const auto it = cache_.find(idx); it != cache_.end()) {
-      return std::static_pointer_cast<T>(it->second);
-    }
-    std::shared_ptr<T> created = std::forward<Creator>(creator)();
-    cache_.emplace(idx, std::static_pointer_cast<void>(created));
-    return created;
+    return lookup<T>(std::type_index{typeid(Key)}, std::forward<Creator>(creator));
+  }
+
+  // Retain the token so a later injector cannot reuse a destroyed binding's address.
+  template <typename T, typename Creator>
+  std::shared_ptr<T> get_or_create(const detail::ScopeToken& token, Creator&& creator) {
+    return lookup<T>(token, std::forward<Creator>(creator));
   }
 
   void clear() noexcept {
@@ -40,7 +44,19 @@ public:
   }
 
 private:
-  std::unordered_map<std::type_index, std::shared_ptr<void>> cache_;
+  using KeyType = std::variant<std::type_index, detail::ScopeToken>;
+
+  template <typename T, typename Creator>
+  std::shared_ptr<T> lookup(const KeyType& key, Creator&& creator) {
+    if (const auto it = cache_.find(key); it != cache_.end()) {
+      return std::any_cast<std::shared_ptr<T>>(it->second);
+    }
+    std::shared_ptr<T> created = std::forward<Creator>(creator)();
+    cache_.emplace(key, created);
+    return created;
+  }
+
+  std::unordered_map<KeyType, std::any> cache_;
 };
 
 } // namespace ctorwire

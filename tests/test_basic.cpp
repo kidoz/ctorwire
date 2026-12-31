@@ -49,7 +49,7 @@ template <> struct ctorwire::dependencies<SharedRoot> {
 
 TEST_CASE("concrete type with no dependencies is value-initialized", "[basic]") {
   auto injector = ctorwire::make_injector();
-  auto bare = injector.create<Bare>();
+  const auto bare = injector.create<Bare>();
   static_cast<void>(bare);
   SUCCEED("default-constructible types create cleanly");
 }
@@ -61,7 +61,7 @@ TEST_CASE("dependencies trait defaults to empty", "[basic]") {
 
 TEST_CASE("concrete type with single value dependency injects through ctor", "[basic]") {
   auto injector = ctorwire::make_injector();
-  auto service = injector.create<Service>();
+  const auto service = injector.create<Service>();
   REQUIRE(service.config.value == 0);
 }
 

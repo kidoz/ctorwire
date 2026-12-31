@@ -43,7 +43,7 @@ TEST_CASE("bind_one_of registers each impl with a unique label", "[bind_one_of]"
                                           ctorwire::bind_one_of<IPlugin, PluginB>().as_singleton(),
                                           ctorwire::bind_one_of<IPlugin, PluginC>().as_singleton());
 
-  auto plugins = injector.resolve_all<IPlugin>();
+  const auto plugins = injector.resolve_all<IPlugin>();
   REQUIRE(plugins.size() == 3);
 
   std::set<int> ids;
@@ -57,8 +57,8 @@ TEST_CASE("bind_one_of supports per-impl lifetimes", "[bind_one_of]") {
   auto injector = ctorwire::make_injector(ctorwire::bind_one_of<IPlugin, PluginA>().as_singleton(),
                                           ctorwire::bind_one_of<IPlugin, PluginB>().as_transient());
 
-  auto first = injector.resolve_all<IPlugin>();
-  auto second = injector.resolve_all<IPlugin>();
+  const auto first = injector.resolve_all<IPlugin>();
+  const auto second = injector.resolve_all<IPlugin>();
   REQUIRE(first.size() == 2);
   REQUIRE(second.size() == 2);
 }
@@ -68,7 +68,7 @@ TEST_CASE("resolve_all combines bind_one_of + bind_many + factory contributions"
       ctorwire::make_injector(ctorwire::bind_one_of<IPlugin, PluginA>().as_singleton(),
                               ctorwire::bind_many<IPlugin>().to<PluginB>().to<PluginC>());
 
-  auto plugins = injector.resolve_all<IPlugin>();
+  const auto plugins = injector.resolve_all<IPlugin>();
   REQUIRE(plugins.size() == 3);
 
   std::set<int> ids;
@@ -83,8 +83,10 @@ TEST_CASE("child resolve_all includes parent contributions", "[bind_one_of]") {
   auto child = ctorwire::make_child_injector(
       parent, ctorwire::bind_one_of<IPlugin, PluginB>().as_singleton());
 
-  auto plugins = child.resolve_all<IPlugin>();
+  const auto plugins = child.resolve_all<IPlugin>();
   REQUIRE(plugins.size() == 2);
+  REQUIRE(plugins.at(0)->id() == 1);
+  REQUIRE(plugins.at(1)->id() == 2);
 
   std::set<int> ids;
   for (const auto& p : plugins) {

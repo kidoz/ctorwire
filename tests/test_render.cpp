@@ -20,7 +20,7 @@ struct Config {};
 } // namespace
 
 TEST_CASE("render_dot emits a GraphViz digraph with one edge per binding", "[render]") {
-  auto injector =
+  const auto injector =
       ctorwire::make_injector(ctorwire::bind<ILogger>().to<ConsoleLogger>().as_singleton(),
                               ctorwire::factory<Config>([] { return Config{}; }));
   constexpr auto descriptors = decltype(injector)::describe();
@@ -34,7 +34,7 @@ TEST_CASE("render_dot emits a GraphViz digraph with one edge per binding", "[ren
 }
 
 TEST_CASE("render_mermaid emits a flowchart LR diagram", "[render]") {
-  auto injector =
+  const auto injector =
       ctorwire::make_injector(ctorwire::bind<ILogger>().to<ConsoleLogger>().as_singleton());
   constexpr auto descriptors = decltype(injector)::describe();
 
