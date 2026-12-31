@@ -24,7 +24,7 @@ struct Existing {};
 } // namespace
 
 TEST_CASE("describe enumerates singleton to-binding", "[describe]") {
-  auto injector =
+  const auto injector =
       ctorwire::make_injector(ctorwire::bind<ILogger>().to<ConsoleLogger>().as_singleton());
   constexpr auto descriptors = decltype(injector)::describe();
   STATIC_REQUIRE(descriptors.size() == 1);
@@ -35,14 +35,14 @@ TEST_CASE("describe enumerates singleton to-binding", "[describe]") {
 }
 
 TEST_CASE("describe captures factory bindings as transient", "[describe]") {
-  auto injector = ctorwire::make_injector(ctorwire::factory<Config>([] { return Config{}; }));
+  const auto injector = ctorwire::make_injector(ctorwire::factory<Config>([] { return Config{}; }));
   constexpr auto descriptors = decltype(injector)::describe();
   REQUIRE(descriptors.at(0).kind == "factory");
   REQUIRE(descriptors.at(0).lifetime == "transient");
 }
 
 TEST_CASE("describe captures instance bindings as fixed", "[describe]") {
-  auto injector = ctorwire::make_injector(ctorwire::instance<int>(7));
+  const auto injector = ctorwire::make_injector(ctorwire::instance<int>(7));
   constexpr auto descriptors = decltype(injector)::describe();
   REQUIRE(descriptors.at(0).kind == "instance");
   REQUIRE(descriptors.at(0).lifetime == "fixed");
@@ -50,14 +50,14 @@ TEST_CASE("describe captures instance bindings as fixed", "[describe]") {
 
 TEST_CASE("describe captures to_ref bindings", "[describe]") {
   Existing existing;
-  auto injector = ctorwire::make_injector(ctorwire::bind<Existing>().to_ref(existing));
+  const auto injector = ctorwire::make_injector(ctorwire::bind<Existing>().to_ref(existing));
   constexpr auto descriptors = decltype(injector)::describe();
   REQUIRE(descriptors.at(0).kind == "ref");
   REQUIRE(descriptors.at(0).lifetime == "n/a");
 }
 
 TEST_CASE("describe also covers multi-bindings and scoped lifetime", "[describe]") {
-  auto injector =
+  const auto injector =
       ctorwire::make_injector(ctorwire::bind_many<ILogger>().to<ConsoleLogger>(),
                               ctorwire::bind<ILogger>().to<ConsoleLogger>().as_scoped());
   constexpr auto descriptors = decltype(injector)::describe();
@@ -69,9 +69,21 @@ TEST_CASE("describe also covers multi-bindings and scoped lifetime", "[describe]
 
 TEST_CASE("descriptor labels report named-binding tags", "[describe]") {
   struct Primary {};
-  auto injector = ctorwire::make_injector(
+  const auto injector = ctorwire::make_injector(
       ctorwire::bind<ILogger, Primary>().to<ConsoleLogger>().as_singleton());
   constexpr auto descriptors = decltype(injector)::describe();
   STATIC_REQUIRE(descriptors.size() == 1);
   REQUIRE(descriptors.at(0).label.contains("Primary"));
+}
+
+TEST_CASE("describe preserves memoization and individual multi-entry lifetimes", "[describe]") {
+  const auto injector = ctorwire::make_injector(
+      ctorwire::memoized_factory<int>([] { return 1; }),
+      ctorwire::bind_many<ILogger>().to_singleton<ConsoleLogger>().to_scoped<ConsoleLogger>());
+  constexpr auto graph = decltype(injector)::describe();
+  STATIC_REQUIRE(graph.size() == 3);
+  REQUIRE(graph.at(0).lifetime == "memoized");
+  REQUIRE(graph.at(1).lifetime == "singleton");
+  REQUIRE(graph.at(2).lifetime == "scoped");
+  REQUIRE(graph.at(2).impl.contains("ConsoleLogger"));
 }

@@ -1,6 +1,8 @@
 #ifndef CTORWIRE_DESCRIBE_HPP
 #define CTORWIRE_DESCRIBE_HPP
 
+#include <algorithm>
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,11 +18,11 @@ namespace ctorwire {
 // shape — service type, implementation, label, kind and lifetime — exposed for
 // visualization and static analysis tooling.
 struct binding_descriptor {  // NOLINT(readability-identifier-naming)
-  std::string_view kind;     // "to" / "ref" / "factory" / "instance" / "multi"
+  std::string_view kind;     // "to" / "ref" / "factory" / "instance" / "multi" / "unique"
   std::string_view service;  // pretty service type name
-  std::string_view impl;     // pretty implementation type name or "<n/a>"
+  std::string_view impl;     // pretty implementation type name or "<n/a>" / "<empty>"
   std::string_view label;    // pretty label name (or "void" for default)
-  std::string_view lifetime; // "transient" / "singleton" / "scoped" / "fixed" / "n/a"
+  std::string_view lifetime; // "transient" / "singleton" / "scoped" / "fixed" / "memoized" / "n/a"
 };
 
 namespace detail {
@@ -38,46 +40,91 @@ constexpr std::string_view lifetime_name(lifetime value) noexcept {
 }
 
 template <typename Binding> constexpr binding_descriptor make_descriptor() noexcept {
-  using btag = typename Binding::tag;
+  using btag = Binding::tag;
   if constexpr (std::is_same_v<btag, ToBindingTag>) {
-    return {.kind = "to",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = pretty_type_name<typename Binding::impl_type>(),
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = lifetime_name(Binding::lifetime_value)};
+    return {
+        .kind = "to",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = pretty_type_name<typename Binding::impl_type>(),
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = lifetime_name(Binding::lifetime_value),
+    };
   } else if constexpr (std::is_same_v<btag, RefBindingTag>) {
-    return {.kind = "ref",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = pretty_type_name<typename Binding::impl_type>(),
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = "n/a"};
+    return {
+        .kind = "ref",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = pretty_type_name<typename Binding::impl_type>(),
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = "n/a",
+    };
   } else if constexpr (std::is_same_v<btag, FactoryBindingTag>) {
-    return {.kind = "factory",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = "<n/a>",
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = "transient"};
+    return {
+        .kind = "factory",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = "<n/a>",
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = Binding::memoized ? "memoized" : "transient",
+    };
   } else if constexpr (std::is_same_v<btag, InstanceBindingTag>) {
-    return {.kind = "instance",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = "<n/a>",
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = "fixed"};
+    return {
+        .kind = "instance",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = "<n/a>",
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = "fixed",
+    };
   } else if constexpr (std::is_same_v<btag, MultiBindingTag>) {
-    return {.kind = "multi",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = "<multi>",
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = "transient"};
+    return {
+        .kind = "multi",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = "<empty>",
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = "n/a",
+    };
   } else if constexpr (std::is_same_v<btag, UniqueBindingTag>) {
-    return {.kind = "unique",
-            .service = pretty_type_name<typename Binding::service_type>(),
-            .impl = pretty_type_name<typename Binding::impl_type>(),
-            .label = pretty_type_name<typename Binding::label>(),
-            .lifetime = "transient"};
+    return {
+        .kind = "unique",
+        .service = pretty_type_name<typename Binding::service_type>(),
+        .impl = pretty_type_name<typename Binding::impl_type>(),
+        .label = pretty_type_name<typename Binding::label>(),
+        .lifetime = "transient",
+    };
   } else {
     return {.kind = "?", .service = "?", .impl = "?", .label = "?", .lifetime = "?"};
   }
+}
+
+template <typename Entry> constexpr binding_descriptor multi_descriptor() noexcept {
+  auto result = make_descriptor<Entry>();
+  result.kind = "multi";
+  return result;
+}
+
+template <typename Binding> constexpr auto descriptors_for() noexcept {
+  if constexpr (std::is_same_v<typename Binding::tag, MultiBindingTag>) {
+    return []<typename... Entries>(types<Entries...>) {
+      if constexpr (sizeof...(Entries) == 0) {
+        return std::array{make_descriptor<Binding>()};
+      } else {
+        return std::array{multi_descriptor<Entries>()...};
+      }
+    }(typename Binding::entries{});
+  } else {
+    return std::array{make_descriptor<Binding>()};
+  }
+}
+
+template <typename... Bindings> constexpr auto describe_bindings() noexcept {
+  constexpr auto size = (0U + ... + descriptors_for<Bindings>().size());
+  std::array<binding_descriptor, size> result{};
+  if constexpr (size > 0) {
+    auto output = result.begin();
+    const auto append = [&output](const auto& items) {
+      output = std::ranges::copy(items, output).out;
+    };
+    (append(descriptors_for<Bindings>()), ...);
+  }
+  return result;
 }
 
 } // namespace detail
