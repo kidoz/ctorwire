@@ -55,3 +55,21 @@ TEST_CASE("resolver-aware factory pulls upstream values", "[factory]") {
   REQUIRE(service.config.path == "base.toml");
   REQUIRE(service.config.retries == 11);
 }
+
+namespace {
+
+struct DualCallable {
+  int operator()() const {
+    return 1;
+  }
+  template <typename Resolver> int operator()(Resolver& /*resolver*/) const {
+    return 2;
+  }
+};
+
+} // namespace
+
+TEST_CASE("factory prefers resolver-aware overload when both forms are invocable", "[factory]") {
+  auto injector = ctorwire::make_injector(ctorwire::factory<int>(DualCallable{}));
+  REQUIRE(injector.resolve<int>() == 2);
+}

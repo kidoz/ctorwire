@@ -95,3 +95,36 @@ TEST_CASE("indirect reentry into memoized initialization fails and can retry", "
   callback = [] { return 7; };
   REQUIRE(injector.create<Config>().seed == 7);
 }
+
+TEST_CASE("resolver-aware memoized_factory caches result and runs once", "[memoized]") {
+  std::atomic<int> calls{0};
+  auto injector = ctorwire::make_injector(
+      ctorwire::instance<int>(41), ctorwire::memoized_factory<Config>([&calls](auto& resolver) {
+        ++calls;
+        const int base = resolver.template resolve<int>();
+        return Config{.seed = base + 1};
+      }));
+
+  REQUIRE(injector.resolve<Config>().seed == 42);
+  REQUIRE(injector.resolve<Config>().seed == 42);
+  REQUIRE(calls.load() == 1);
+}
+
+namespace {
+
+struct DualMemoCallable {
+  int operator()() const {
+    return 1;
+  }
+  template <typename Resolver> int operator()(Resolver& /*resolver*/) const {
+    return 2;
+  }
+};
+
+} // namespace
+
+TEST_CASE("memoized_factory prefers resolver-aware overload when both forms are invocable",
+          "[memoized]") {
+  auto injector = ctorwire::make_injector(ctorwire::memoized_factory<int>(DualMemoCallable{}));
+  REQUIRE(injector.resolve<int>() == 2);
+}
