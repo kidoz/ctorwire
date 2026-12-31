@@ -132,3 +132,22 @@ TEST_CASE("scoped contributions are distinct across labels and positions", "[mul
   REQUIRE(first.at(0) != second.at(0));
   REQUIRE(first == injector.resolve<ctorwire::named<A, Plugins>>());
 }
+
+TEST_CASE("same Impl registered twice as singleton yields two independent singletons", "[multi]") {
+  auto injector = ctorwire::make_injector(
+      ctorwire::bind_many<IPlugin>().to_singleton<PluginA>().to_singleton<PluginA>());
+  const auto first = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto second = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  REQUIRE(first.at(0) != first.at(1));
+  REQUIRE(first.at(0) == second.at(0));
+  REQUIRE(first.at(1) == second.at(1));
+}
+
+TEST_CASE("same Impl registered twice as transient yields fresh instances per entry", "[multi]") {
+  auto injector =
+      ctorwire::make_injector(ctorwire::bind_many<IPlugin>().to<PluginA>().to<PluginA>());
+  const auto first = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  const auto second = injector.resolve<std::vector<std::shared_ptr<IPlugin>>>();
+  REQUIRE(first.at(0) != first.at(1));
+  REQUIRE(first.at(0) != second.at(0));
+}

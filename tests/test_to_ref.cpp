@@ -96,3 +96,48 @@ TEST_CASE("weak_ptr from to_ref stays alive while the injector holds the binding
   REQUIRE(weak.expired());
   REQUIRE(logger.count() == 0);
 }
+
+namespace {
+
+struct LeftSide {
+  int left_value = 5;
+};
+
+struct MultiBaseLogger final : LeftSide, ILogger {
+  int n = 0; // NOLINT(misc-non-private-member-variables-in-classes)
+  [[nodiscard]] int count() const override {
+    return n;
+  }
+  void bump() override {
+    ++n;
+  }
+};
+
+struct VirtBaseLogger final : virtual ILogger {
+  int n = 0; // NOLINT(misc-non-private-member-variables-in-classes)
+  [[nodiscard]] int count() const override {
+    return n;
+  }
+  void bump() override {
+    ++n;
+  }
+};
+
+} // namespace
+
+TEST_CASE("to_ref adjusts base-subobject pointers for multiple and virtual bases", "[to_ref]") {
+  MultiBaseLogger multi;
+  VirtBaseLogger virt;
+  struct VirtTag {};
+  auto injector = ctorwire::make_injector(ctorwire::bind<ILogger>().to_ref(multi),
+                                          ctorwire::bind<ILogger, VirtTag>().to_ref(virt));
+
+  const auto multi_handle = injector.resolve<std::shared_ptr<ILogger>>();
+  const auto virt_handle = injector.resolve<ctorwire::named<VirtTag, std::shared_ptr<ILogger>>>();
+  REQUIRE(multi_handle.get() == static_cast<ILogger*>(&multi));
+  REQUIRE(virt_handle.get() == static_cast<ILogger*>(&virt));
+  multi_handle->bump();
+  virt_handle->bump();
+  REQUIRE(multi.n == 1);
+  REQUIRE(virt.n == 1);
+}

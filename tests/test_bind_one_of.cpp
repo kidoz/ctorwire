@@ -36,6 +36,12 @@ struct PluginC final : IPlugin {
   }
 };
 
+struct PluginD final : IPlugin {
+  [[nodiscard]] int id() const override {
+    return 4;
+  }
+};
+
 } // namespace
 
 TEST_CASE("bind_one_of registers each impl with a unique label", "[bind_one_of]") {
@@ -64,18 +70,46 @@ TEST_CASE("bind_one_of supports per-impl lifetimes", "[bind_one_of]") {
 }
 
 TEST_CASE("resolve_all combines bind_one_of + bind_many + factory contributions", "[bind_one_of]") {
-  auto injector =
-      ctorwire::make_injector(ctorwire::bind_one_of<IPlugin, PluginA>().as_singleton(),
-                              ctorwire::bind_many<IPlugin>().to<PluginB>().to<PluginC>());
+  auto injector = ctorwire::make_injector(
+      ctorwire::bind_one_of<IPlugin, PluginA>().as_singleton(),
+      ctorwire::bind_many<IPlugin>().to<PluginB>().to<PluginC>(),
+      ctorwire::factory<std::shared_ptr<IPlugin>>([] { return std::make_shared<PluginD>(); }));
 
   const auto plugins = injector.resolve_all<IPlugin>();
-  REQUIRE(plugins.size() == 3);
+  REQUIRE(plugins.size() == 4);
 
   std::set<int> ids;
   for (const auto& p : plugins) {
     ids.insert(p->id());
   }
-  REQUIRE(ids == std::set<int>{1, 2, 3});
+  REQUIRE(ids == std::set<int>{1, 2, 3, 4});
+}
+
+TEST_CASE("resolve_all combines labeled to, to_ref, and instance<shared_ptr> contributions",
+          "[bind_one_of]") {
+  struct TagB {};
+  struct TagRef {};
+  struct TagInst {};
+  PluginB ref_target;
+  const auto external = std::make_shared<PluginC>();
+  auto injector =
+      ctorwire::make_injector(ctorwire::bind<IPlugin, TagB>().to<PluginB>().as_transient(),
+                              ctorwire::bind<IPlugin, TagRef>().to_ref(ref_target),
+                              ctorwire::instance<std::shared_ptr<IPlugin>, TagInst>(external));
+
+  const auto plugins = injector.resolve_all<IPlugin>();
+  REQUIRE(plugins.size() == 3);
+  REQUIRE(plugins.at(0)->id() == 2);
+  REQUIRE(plugins.at(1).get() == &ref_target);
+  REQUIRE(plugins.at(2).get() == external.get());
+}
+
+TEST_CASE("differently labeled bind_many collections merge in resolve_all", "[bind_one_of]") {
+  struct LabelA {};
+  struct LabelB {};
+  auto injector = ctorwire::make_injector(ctorwire::bind_many<IPlugin, LabelA>().to<PluginA>(),
+                                          ctorwire::bind_many<IPlugin, LabelB>().to<PluginB>());
+  REQUIRE(injector.resolve_all<IPlugin>().size() == 2);
 }
 
 TEST_CASE("child resolve_all includes parent contributions", "[bind_one_of]") {

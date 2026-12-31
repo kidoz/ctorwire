@@ -100,3 +100,32 @@ TEST_CASE("try_resolve reports allocation failure and singleton initialization r
   injector.clear_memory_resource();
   REQUIRE(injector.resolve<std::shared_ptr<Service>>() != nullptr);
 }
+
+TEST_CASE("child-owned binding inherits parent PMR and can override or clear it", "[allocator]") {
+  struct ChildOwned {
+    int value = 7;
+  };
+  CountingResource parent_resource;
+  CountingResource child_resource;
+  auto parent = ctorwire::make_injector();
+  parent.set_memory_resource(&parent_resource);
+  auto child = ctorwire::make_child_injector(
+      parent, ctorwire::bind<ChildOwned>().to<ChildOwned>().as_transient());
+
+  REQUIRE(child.memory_resource() == &parent_resource);
+  auto via_inherited = child.resolve<std::shared_ptr<ChildOwned>>();
+  REQUIRE(via_inherited != nullptr);
+  REQUIRE(parent_resource.allocations >= 1);
+
+  child.set_memory_resource(&child_resource);
+  REQUIRE(child.memory_resource() == &child_resource);
+  const auto parent_allocs = parent_resource.allocations;
+  const auto child_allocs = child_resource.allocations;
+  auto via_own = child.resolve<std::shared_ptr<ChildOwned>>();
+  REQUIRE(via_own != nullptr);
+  REQUIRE(child_resource.allocations > child_allocs);
+  REQUIRE(parent_resource.allocations == parent_allocs);
+
+  child.clear_memory_resource();
+  REQUIRE(child.memory_resource() == &parent_resource);
+}

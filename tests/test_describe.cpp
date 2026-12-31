@@ -87,3 +87,24 @@ TEST_CASE("describe preserves memoization and individual multi-entry lifetimes",
   REQUIRE(graph.at(2).lifetime == "scoped");
   REQUIRE(graph.at(2).impl.contains("ConsoleLogger"));
 }
+
+TEST_CASE("describe reports unique bindings and empty multi collections", "[describe]") {
+  const auto injector = ctorwire::make_injector(
+      ctorwire::bind<ILogger>().to<ConsoleLogger>().as_unique(), ctorwire::bind_many<Config>());
+  constexpr auto graph = decltype(injector)::describe();
+  STATIC_REQUIRE(graph.size() == 2);
+  REQUIRE(graph.at(0).kind == "unique");
+  REQUIRE(graph.at(0).lifetime == "transient");
+  REQUIRE(graph.at(1).kind == "multi");
+  REQUIRE(graph.at(1).impl == "<empty>");
+  REQUIRE(graph.at(1).lifetime == "n/a");
+}
+
+TEST_CASE("child describe lists only child registrations", "[describe]") {
+  const auto parent =
+      ctorwire::make_injector(ctorwire::bind<ILogger>().to<ConsoleLogger>().as_singleton());
+  const auto child = ctorwire::make_child_injector(parent, ctorwire::instance<int>(5));
+  constexpr auto graph = decltype(child)::describe();
+  STATIC_REQUIRE(graph.size() == 1);
+  REQUIRE(graph.at(0).kind == "instance");
+}
