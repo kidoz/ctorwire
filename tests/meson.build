@@ -57,12 +57,26 @@ ctorwire_include_dir = meson.project_source_root() / 'include'
 compile_fail_flags = cpp.get_supported_arguments(['-ferror-limit=0'])
 
 compile_fail_sources = [
-  'compile_fail/missing_binding.cpp',
-  'compile_fail/duplicate_binding.cpp',
-  'compile_fail/impl_not_derived.cpp',
-  'compile_fail/not_constructible_from_deps.cpp',
+  'compile_fail/abstract_unique_missing.cpp',
+  'compile_fail/conflicting_shared_bindings.cpp',
   'compile_fail/dependency_cycle.cpp',
+  'compile_fail/duplicate_binding.cpp',
+  'compile_fail/duplicate_factory_binding.cpp',
+  'compile_fail/duplicate_instance_binding.cpp',
+  'compile_fail/duplicate_multi_binding.cpp',
+  'compile_fail/duplicate_ref_binding.cpp',
+  'compile_fail/duplicate_unique_binding.cpp',
+  'compile_fail/impl_not_constructible_from_deps.cpp',
+  'compile_fail/impl_not_derived.cpp',
+  'compile_fail/instance_factory_conflict.cpp',
+  'compile_fail/invalid_factory_callable.cpp',
+  'compile_fail/memoized_non_copyable.cpp',
+  'compile_fail/missing_binding.cpp',
+  'compile_fail/multi_cycle.cpp',
   'compile_fail/named_dependency_cycle.cpp',
+  'compile_fail/non_virtual_destructor.cpp',
+  'compile_fail/not_constructible_from_deps.cpp',
+  'compile_fail/to_ref_not_derived.cpp',
 ]
 
 foreach cf : compile_fail_sources
