@@ -179,9 +179,9 @@ inline std::string escape_quotes(std::string_view input) {
     out.append("\" -> \"");
     out.append(detail::escape_quotes(d.impl));
     out.append("\" [label=\"");
-    out.append(d.kind);
+    out.append(detail::escape_quotes(d.kind));
     out.append(" / ");
-    out.append(d.lifetime);
+    out.append(detail::escape_quotes(d.lifetime));
     if (d.label != "void") {
       out.append(" (");
       out.append(detail::escape_quotes(d.label));
@@ -201,12 +201,21 @@ inline std::string escape_quotes(std::string_view input) {
   for (const auto& d : descriptors) {
     const auto src_id = "n" + std::to_string(idx) + "s";
     const auto dst_id = "n" + std::to_string(idx) + "i";
-    out.append("  ").append(src_id).append("[\"").append(d.service).append("\"]");
-    out.append(" -- \"").append(d.kind).append(" / ").append(d.lifetime);
+    out.append("  ")
+        .append(src_id)
+        .append("[\"")
+        .append(detail::escape_quotes(d.service))
+        .append("\"]");
+    out.append(" -->|\"").append(detail::escape_quotes(d.kind)).append(" / ");
+    out.append(detail::escape_quotes(d.lifetime));
     if (d.label != "void") {
-      out.append(" (").append(d.label).append(")");
+      out.append(" (").append(detail::escape_quotes(d.label)).append(")");
     }
-    out.append("\" --> ").append(dst_id).append("[\"").append(d.impl).append("\"]\n");
+    out.append("\"| ")
+        .append(dst_id)
+        .append("[\"")
+        .append(detail::escape_quotes(d.impl))
+        .append("\"]\n");
     ++idx;
   }
   return out;
