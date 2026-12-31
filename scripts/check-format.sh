@@ -8,7 +8,8 @@ list="$(mktemp)"
 trap 'rm -f "$list"' EXIT
 
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git ls-files -z -- '*.hpp' '*.cpp' '*.ipp' '*.h' '*.cc' >"$list" || true
+  git ls-files -z --cached --others --exclude-standard -- \
+    '*.hpp' '*.cpp' '*.ipp' '*.h' '*.cc' >"$list" || true
 else
   find include tests examples -type f \
     \( -name '*.hpp' -o -name '*.cpp' -o -name '*.ipp' -o -name '*.h' -o -name '*.cc' \) \
