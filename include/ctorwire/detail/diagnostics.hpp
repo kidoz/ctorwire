@@ -3,6 +3,10 @@
 
 #include <string_view>
 
+#if !defined(__clang__) && !defined(__GNUC__) && !defined(_MSC_VER)
+#include <typeinfo>
+#endif
+
 namespace ctorwire::detail {
 
 template <typename...> inline constexpr bool always_false_v = false;
