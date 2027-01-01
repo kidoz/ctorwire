@@ -28,7 +28,7 @@ jobs:
             ninja-build python3 python3-venv pkg-config
           echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
           python3 -m venv "$RUNNER_TEMP/meson"
-          "$RUNNER_TEMP/meson/bin/pip" install 'meson==1.12.1'
+          "$RUNNER_TEMP/meson/bin/pip" install --require-hashes -r scripts/ci-requirements.txt
           echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
 
       - name: Show versions
@@ -79,9 +79,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++-14 ninja-build python3 python3-venv pkg-config
+            g++-14 ninja-build python3 python3-venv pkg-config cmake make dpkg-dev
           python3 -m venv "$RUNNER_TEMP/meson"
-          "$RUNNER_TEMP/meson/bin/pip" install 'meson==1.12.1'
+          "$RUNNER_TEMP/meson/bin/pip" install --require-hashes -r scripts/ci-requirements.txt
           echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
 
       - name: Show versions
