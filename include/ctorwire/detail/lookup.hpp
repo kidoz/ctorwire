@@ -12,11 +12,8 @@ namespace ctorwire::detail {
 // Lookup and ancestor queries use the exact same request/label predicate.
 template <typename T, typename Label, typename... Bindings> struct Lookup {
   template <typename Binding>
-  static constexpr bool matches =
-      std::is_same_v<typename Binding::request_type, T> &&
-      std::is_same_v<typename Binding::label, Label> &&
-      (!is_unique_ptr_v<T> || std::is_same_v<typename Binding::tag, UniqueBindingTag>) &&
-      (!is_vector_of_shared_v<T> || std::is_same_v<typename Binding::tag, MultiBindingTag>);
+  static constexpr bool matches = std::is_same_v<typename Binding::request_type, T> &&
+                                  std::is_same_v<typename Binding::label, Label>;
 
   template <typename Tag>
   static constexpr std::size_t count =
@@ -24,7 +21,7 @@ template <typename T, typename Label, typename... Bindings> struct Lookup {
 
   static constexpr bool found = (matches<Bindings> || ...);
 
-  static consteval std::size_t index() {
+  static consteval bool validate() {
     static_assert(count<ToBindingTag> <= 1,
                   "ctorwire: more than one binding matches requested service type");
     static_assert(count<RefBindingTag> <= 1,
@@ -41,6 +38,10 @@ template <typename T, typename Label, typename... Bindings> struct Lookup {
                   "ctorwire: cannot have both instance and factory binding for the same service");
     static_assert((0U + ... + (matches<Bindings> ? 1U : 0U)) <= 1,
                   "ctorwire: conflicting bindings for the same service");
+    return true;
+  }
+
+  static consteval std::size_t index() {
     std::size_t result = 0;
     for (const bool match : std::array<bool, sizeof...(Bindings)>{matches<Bindings>...}) {
       if (match) {

@@ -94,3 +94,12 @@ TEST_CASE("try_resolve on named type yields expected of unwrapped inner type", "
   REQUIRE(res.has_value());
   REQUIRE(*res == 5);
 }
+
+TEST_CASE("try_resolve named failure identifies the labeled request type", "[diagnostics]") {
+  auto injector = ctorwire::make_injector(ctorwire::factory<ThrowingDiag, Tag>(
+      [] -> ThrowingDiag { throw 42; })); // NOLINT(bugprone-std-exception-baseclass)
+  const auto res = injector.try_resolve<ctorwire::named<Tag, ThrowingDiag>>();
+  REQUIRE_FALSE(res.has_value());
+  REQUIRE(res.error().message.contains("Tag"));
+  REQUIRE(res.error().message.contains("ThrowingDiag"));
+}

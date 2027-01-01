@@ -144,6 +144,46 @@ TEST_CASE("nested resolve of same type on independent injectors is not a cycle",
   REQUIRE(inj_a.resolve<CrossValue>().value == 100);
 }
 
+TEST_CASE("resolve_all reentry through resolve<shared_ptr> throws immediately",
+          "[singleton][cycle]") {
+  std::function<void()> callback;
+  int calls = 0;
+  auto injector = ctorwire::make_injector(ctorwire::factory<std::shared_ptr<ILoop>>([&] {
+    ++calls;
+    if (callback) {
+      callback();
+    }
+    return std::make_shared<LoopImpl>();
+  }));
+  callback = [&injector] { static_cast<void>(injector.resolve<std::shared_ptr<ILoop>>()); };
+
+  REQUIRE_THROWS_AS(injector.resolve_all<ILoop>(), std::runtime_error);
+  REQUIRE(calls == 1);
+
+  callback = nullptr;
+  REQUIRE(injector.resolve_all<ILoop>().size() == 1);
+}
+
+TEST_CASE("child resolve_all marks ancestor injectors busy", "[singleton][cycle]") {
+  std::function<void()> callback;
+  int calls = 0;
+  auto parent = ctorwire::make_injector(ctorwire::factory<std::shared_ptr<ILoop>>([&] {
+    ++calls;
+    if (callback) {
+      callback();
+    }
+    return std::make_shared<LoopImpl>();
+  }));
+  auto child = ctorwire::make_child_injector(parent);
+  callback = [&parent] { static_cast<void>(parent.resolve_all<ILoop>()); };
+
+  REQUIRE_THROWS_AS(child.resolve_all<ILoop>(), std::runtime_error);
+  REQUIRE(calls == 1);
+
+  callback = nullptr;
+  REQUIRE(child.resolve_all<ILoop>().size() == 1);
+}
+
 TEST_CASE("true cross-injector cycle still throws at runtime", "[singleton][cycle]") {
   std::function<int()> to_b;
   std::function<int()> to_a;

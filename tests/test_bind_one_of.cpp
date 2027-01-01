@@ -128,3 +128,21 @@ TEST_CASE("child resolve_all includes parent contributions", "[bind_one_of]") {
   }
   REQUIRE(ids == std::set<int>{1, 2});
 }
+
+TEST_CASE("explicit collections resolve by label and contribute to aggregation", "[bind_one_of]") {
+  using Plugins = std::vector<std::shared_ptr<IPlugin>>;
+  struct Extra {};
+  const auto plugin = std::make_shared<PluginA>();
+  auto parent = ctorwire::make_injector(ctorwire::instance<Plugins>({plugin}));
+  auto child = ctorwire::make_child_injector(parent, ctorwire::factory<Plugins, Extra>([] {
+                                               return Plugins{std::make_shared<PluginB>()};
+                                             }));
+  REQUIRE(child.resolve<Plugins>() == Plugins{plugin});
+  const auto extra = child.resolve<ctorwire::named<Extra, Plugins>>();
+  REQUIRE(extra.size() == 1);
+  REQUIRE(extra.front()->id() == 2);
+  const auto all = child.resolve_all<IPlugin>();
+  REQUIRE(all.size() == 2);
+  REQUIRE(all.front() == plugin);
+  REQUIRE(all.back()->id() == 2);
+}

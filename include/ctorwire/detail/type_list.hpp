@@ -136,6 +136,40 @@ template <typename L, typename T> struct NamedInner<named<L, T>> {
 
 template <typename T> using named_inner_t = NamedInner<T>::type;
 
+// Runtime cycle keys collapse pointer/collection wrappers onto the service type
+// so resolve<shared_ptr<I>> and resolve_all<I> share one reentry family.
+template <typename T> struct CycleService {
+  using type = T;
+};
+
+template <typename T> struct CycleService<std::shared_ptr<T>> {
+  using type = T;
+};
+
+template <typename T, typename D> struct CycleService<std::unique_ptr<T, D>> {
+  using type = T;
+};
+
+template <typename T> struct CycleService<std::weak_ptr<T>> {
+  using type = T;
+};
+
+template <typename T, typename A> struct CycleService<std::vector<std::shared_ptr<T>, A>> {
+  using type = T;
+};
+
+template <typename T> using cycle_service_t = CycleService<T>::type;
+
+template <typename T> struct CycleKeyType {
+  using type = cycle_service_t<T>;
+};
+
+template <typename Label, typename T> struct CycleKeyType<named<Label, T>> {
+  using type = named<Label, cycle_service_t<T>>;
+};
+
+template <typename T> using cycle_key_type_t = CycleKeyType<T>::type;
+
 } // namespace ctorwire::detail
 
 #endif // CTORWIRE_DETAIL_TYPE_LIST_HPP

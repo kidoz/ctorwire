@@ -33,6 +33,20 @@ struct SharedRoot {
   std::shared_ptr<SharedConcrete> service; // NOLINT(misc-non-private-member-variables-in-classes)
 };
 
+struct OrderedFirst {
+  int n = 0;
+};
+
+struct OrderedSecond {
+  int n = 0;
+};
+
+struct OrderedBoth {
+  OrderedBoth(OrderedFirst first, OrderedSecond second) : first_n{first.n}, second_n{second.n} {}
+  int first_n = 0;  // NOLINT(misc-non-private-member-variables-in-classes)
+  int second_n = 0; // NOLINT(misc-non-private-member-variables-in-classes)
+};
+
 } // namespace
 
 template <> struct ctorwire::dependencies<Service> {
@@ -45,6 +59,10 @@ template <> struct ctorwire::dependencies<SharedConcrete> {
 
 template <> struct ctorwire::dependencies<SharedRoot> {
   using type = ctorwire::types<std::shared_ptr<SharedConcrete>>;
+};
+
+template <> struct ctorwire::dependencies<OrderedBoth> {
+  using type = ctorwire::types<OrderedFirst, OrderedSecond>;
 };
 
 TEST_CASE("concrete type with no dependencies is value-initialized", "[basic]") {
@@ -70,6 +88,30 @@ TEST_CASE("specialized dependencies trait reports declared list size", "[basic]"
   STATIC_REQUIRE(deps::size == 1);
 }
 
+TEST_CASE("declared dependencies resolve left to right", "[basic]") {
+  int sequence = 0;
+  auto injector = ctorwire::make_injector(ctorwire::factory<OrderedFirst>([&sequence] {
+                                            OrderedFirst value;
+                                            value.n = ++sequence;
+                                            return value;
+                                          }),
+                                          ctorwire::factory<OrderedSecond>([&sequence] {
+                                            OrderedSecond value;
+                                            value.n = ++sequence;
+                                            return value;
+                                          }));
+
+  const auto both = injector.create<OrderedBoth>();
+  REQUIRE(both.first_n == 1);
+  REQUIRE(both.second_n == 2);
+  const auto shared = injector.resolve<std::shared_ptr<OrderedBoth>>();
+  REQUIRE(shared->first_n == 3);
+  REQUIRE(shared->second_n == 4);
+  const auto unique = injector.resolve<std::unique_ptr<OrderedBoth>>();
+  REQUIRE(unique->first_n == 5);
+  REQUIRE(unique->second_n == 6);
+}
+
 TEST_CASE("shared concrete resolution uses declared dependencies", "[basic]") {
   auto injector = ctorwire::make_injector(
       ctorwire::factory<SharedConfig>([] { return SharedConfig{.value = 42}; }));
@@ -81,4 +123,55 @@ TEST_CASE("shared concrete resolution uses declared dependencies", "[basic]") {
   auto root = injector.create<SharedRoot>();
   REQUIRE(root.service != nullptr);
   REQUIRE(root.service->config.value == 42);
+}
+
+namespace {
+
+struct FixedConfig {
+  FixedConfig() = default;
+  FixedConfig(const FixedConfig&) = delete;
+  FixedConfig(FixedConfig&&) = delete;
+  FixedConfig& operator=(const FixedConfig&) = delete;
+  FixedConfig& operator=(FixedConfig&&) = delete;
+  ~FixedConfig() = default;
+
+  [[nodiscard]] int value() const {
+    return value_;
+  }
+
+private:
+  int value_ = 42;
+};
+
+class FixedConsumer {
+public:
+  FixedConsumer(const FixedConfig& config, int delta) : result_{config.value() + delta} {}
+  [[nodiscard]] int result() const {
+    return result_;
+  }
+
+private:
+  int result_;
+};
+
+struct OpaqueService;
+
+} // namespace
+
+template <> struct ctorwire::dependencies<FixedConsumer> {
+  using type = ctorwire::types<FixedConfig, int>;
+};
+
+TEST_CASE("immovable dependencies bind directly to const references", "[basic]") {
+  auto injector = ctorwire::make_injector(ctorwire::instance<int>(1));
+  REQUIRE(injector.create<FixedConsumer>().result() == 43);
+  REQUIRE(injector.resolve<std::shared_ptr<FixedConsumer>>()->result() == 43);
+  REQUIRE(injector.resolve<std::unique_ptr<FixedConsumer>>()->result() == 43);
+}
+
+TEST_CASE("an opaque service can be passed through a shared instance", "[basic]") {
+  using Handle = std::shared_ptr<OpaqueService>;
+  auto injector = ctorwire::make_injector(ctorwire::instance<Handle>({}));
+  REQUIRE(injector.resolve<Handle>() == nullptr);
+  REQUIRE(injector.resolve<std::weak_ptr<OpaqueService>>().expired());
 }
