@@ -233,3 +233,45 @@ TEST_CASE("scope clear drops cached instances and reports emptiness", "[scoped]"
   const auto second = injector.resolve<std::shared_ptr<ISession>>();
   REQUIRE(first.get() != second.get());
 }
+
+namespace {
+struct SessionOwner {
+  std::shared_ptr<ISession> session;
+};
+} // namespace
+
+template <> struct ctorwire::dependencies<SessionOwner> {
+  using type = ctorwire::types<std::shared_ptr<ISession>>;
+};
+
+TEST_CASE("a parent singleton cannot capture a child session, even on a cache hit", "[scoped]") {
+  auto parent =
+      ctorwire::make_injector(ctorwire::bind<ISession>().to<Session>().as_scoped(),
+                              ctorwire::bind<SessionOwner>().to<SessionOwner>().as_singleton());
+  auto child = ctorwire::make_child_injector(parent);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    ctorwire::scope request;
+    const auto guard = child.enter_scope(request);
+    const auto session = child.resolve<std::shared_ptr<ISession>>();
+    const auto result = child.try_resolve<std::shared_ptr<SessionOwner>>();
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().message.contains("scoped dependency"));
+    REQUIRE(child.create<SessionOwner>().session == session);
+  }
+}
+
+TEST_CASE("memoized factories reject indirect scoped lookups and can retry", "[scoped]") {
+  bool read_session = true;
+  auto injector = ctorwire::make_injector(
+      ctorwire::bind<ISession>().to<Session>().as_scoped(),
+      ctorwire::memoized_factory<int>([&read_session](auto& resolver) {
+        return read_session ? resolver.template create<SessionOwner>().session->id() : 42;
+      }));
+  ctorwire::scope request;
+  const auto guard = injector.enter_scope(request);
+  const auto result = injector.try_resolve<int>();
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().message.contains("scoped dependency"));
+  read_session = false;
+  REQUIRE(injector.resolve<int>() == 42);
+}

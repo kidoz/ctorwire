@@ -21,6 +21,10 @@ namespace ctorwire::detail {
 // Keep the active stack thread-local so other threads still wait in call_once.
 template <typename Key> class ActiveGuard {
 public:
+  [[nodiscard]] static bool active() {
+    return !stack().empty();
+  }
+
   explicit ActiveGuard(Key key) {
     auto& active = stack();
     if (std::ranges::find(active, key) != active.end()) {
@@ -44,8 +48,10 @@ private:
   }
 };
 
+using InitializationGuard = ActiveGuard<std::once_flag*>;
+
 template <typename Init> void initialize_once(std::once_flag& flag, Init&& init) {
-  const ActiveGuard guard{&flag};
+  const InitializationGuard guard{&flag};
   std::call_once(flag, std::forward<Init>(init));
 }
 
@@ -92,6 +98,11 @@ public:
                       [&] { state_->instance = resolver.template construct_shared<Impl>(); });
       return state_->instance;
     } else if constexpr (Lifetime == lifetime::scoped) {
+      // Check before looking in the cache, including indirect requests from factories.
+      if (InitializationGuard::active()) {
+        throw std::runtime_error{
+            "ctorwire: scoped dependency during singleton or memoized factory initialization"};
+      }
       return resolver.template scope_get_or_create<Impl>(
           state_, [&] { return resolver.template construct_shared<Impl>(); });
     } else {
