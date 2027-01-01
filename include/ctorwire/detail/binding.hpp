@@ -294,6 +294,9 @@ public:
   using service_type = Service;
   using label = Label;
 
+  static_assert(std::is_copy_constructible_v<Service>,
+                "ctorwire: instance requires a copy-constructible service type");
+
   explicit InstanceBinding(Service value) : value_{std::move(value)} {}
 
   template <typename Resolver> Service produce(Resolver& /*resolver*/) const {
