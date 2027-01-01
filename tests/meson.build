@@ -59,7 +59,9 @@ compile_fail_flags = cpp.get_supported_arguments(['-ferror-limit=0'])
 compile_fail_sources = [
   'compile_fail/abstract_unique_missing.cpp',
   'compile_fail/conflicting_shared_bindings.cpp',
+  'compile_fail/conflicting_unique_factory.cpp',
   'compile_fail/dependency_cycle.cpp',
+  'compile_fail/duplicate_aggregate.cpp',
   'compile_fail/duplicate_binding.cpp',
   'compile_fail/duplicate_factory_binding.cpp',
   'compile_fail/duplicate_instance_binding.cpp',
@@ -69,6 +71,7 @@ compile_fail_sources = [
   'compile_fail/impl_not_constructible_from_deps.cpp',
   'compile_fail/impl_not_derived.cpp',
   'compile_fail/instance_factory_conflict.cpp',
+  'compile_fail/instance_non_copyable.cpp',
   'compile_fail/invalid_factory_callable.cpp',
   'compile_fail/memoized_non_copyable.cpp',
   'compile_fail/missing_binding.cpp',
