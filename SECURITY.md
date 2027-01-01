@@ -9,4 +9,4 @@ to contact the maintainers. Include the affected version, a minimal reproducer,
 and the observed and expected behavior. Keep sensitive details out of public
 issues and pull requests. Remove credentials and personal data from examples.
 
-Supported release: `0.1.x`.
+Supported release: `1.0.x`.
