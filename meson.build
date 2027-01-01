@@ -47,9 +47,23 @@ ctorwire_dep = declare_dependency(
 
 meson.override_dependency('ctorwire', ctorwire_dep)
 
-install_subdir(
-  'include/ctorwire',
-  install_dir: get_option('includedir'),
+install_headers(
+  'include/ctorwire/config.hpp',
+  'include/ctorwire/ctorwire.hpp',
+  'include/ctorwire/describe.hpp',
+  'include/ctorwire/error.hpp',
+  'include/ctorwire/scope.hpp',
+  subdir: 'ctorwire',
+)
+
+install_headers(
+  'include/ctorwire/detail/binding.hpp',
+  'include/ctorwire/detail/diagnostics.hpp',
+  'include/ctorwire/detail/injector.hpp',
+  'include/ctorwire/detail/lifetime.hpp',
+  'include/ctorwire/detail/lookup.hpp',
+  'include/ctorwire/detail/type_list.hpp',
+  subdir: 'ctorwire/detail',
 )
 
 import('pkgconfig').generate(
